@@ -136,6 +136,32 @@ describe('durable consumers', () => {
   let client: NatsClient;
   const runners: DurableConsumerRunner[] = [];
 
+  /**
+   * Deletes a consumer the way an operator would. The server can answer "unlinkat …:
+   * directory not empty" while it still writes the consumer's state file (an ack it has just
+   * processed); the consumer may already be gone by then, and the runner may already have
+   * recreated it. So after such an answer the delete is repeated only while the original
+   * consumer (same creation time) is still there, never against the recreated one.
+   */
+  async function deleteConsumer(stream: string, name: string): Promise<void> {
+    const original = (await client.manager.consumers.info(stream, name))
+      .created;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await client.manager.consumers.delete(stream, name);
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/directory not empty/i.test(message) || attempt >= 10) throw error;
+      }
+      await sleep(200);
+      const current = await client.manager.consumers
+        .info(stream, name)
+        .catch(() => undefined);
+      if (current?.created !== original) return;
+    }
+  }
+
   /** Starts a runner that records its deliveries and sleeps `delayMs` per message. */
   async function startRunner(
     definition: DurableConsumerDefinition,
@@ -246,7 +272,7 @@ describe('durable consumers', () => {
     );
     await waitFor(() => deliveries.length === 1);
 
-    await client.manager.consumers.delete('FUEL', definition.durableName);
+    await deleteConsumer('FUEL', definition.durableName);
     await publisher.publishEvent(
       EVENT_TYPES.FUEL_READING_RECORDED,
       reading(mmsi, 2),

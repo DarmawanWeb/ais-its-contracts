@@ -388,6 +388,12 @@ describe('core subscription delivery modes (fan-out and queue)', () => {
   it('delivers every message of a fan-out subscription to every instance and validates it', async () => {
     const [first] = replicas;
     if (first === undefined) throw new Error('no replica');
+    // A replica's SUB can still sit in its client's write buffer when its app has started; a
+    // flush is a round trip to the server, so after it every replica's subscription is
+    // registered and receives the messages published below.
+    for (const replica of replicas) {
+      await (await replica.get(NatsClient).ready()).connection.flush();
+    }
     const { connection } = await first.get(NatsClient).ready();
     const subject = 'aisits.notification.realtime.v1';
     const raised = { ...alertPush, event: 'alert:raised' };
