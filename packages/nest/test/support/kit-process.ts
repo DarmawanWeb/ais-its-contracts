@@ -38,6 +38,8 @@ export interface InstanceConfig {
   readonly natsUrl: string;
   readonly definition: DurableConsumerDefinition;
   readonly pinnedTtlMs: number;
+  /** `ackWaitMs` of the consumer (default 30 s). */
+  readonly ackWaitMs?: number | undefined;
   /** Time the handler of the given minutes takes, ms. */
   readonly slowMinutes?: Readonly<Record<string, number>> | undefined;
 }

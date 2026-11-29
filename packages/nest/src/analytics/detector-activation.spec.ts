@@ -222,8 +222,8 @@ describe('DetectorTestHarness failover (activate / deactivate)', () => {
   });
 });
 
-describe('activation announces resolutions a crashed instance left unannounced (K6)', () => {
-  it('queues them after the reload and publishes them once their cooldown ended', async () => {
+describe('activation announces resolutions another instance left unannounced (K6)', () => {
+  it('announces them at once after the reload, within their cooldown too, and marks them', async () => {
     const detector = new SpeedDetector();
     const marked: string[] = [];
     let failing = false;
@@ -250,17 +250,16 @@ describe('activation announces resolutions a crashed instance left unannounced (
       now: new Date('2026-01-01T00:02:00.000Z'),
     });
     await harness.deactivate();
+    // The cooldown (10 min) since the raise published at 00:00 is not over:
+    // the instance that resolved it may still be alive, so it goes out now.
     const activation = await harness.activate();
     expect(activation.unannounced).toBe(1);
-    // Cooldown (10 min) since the raise published at 00:00 not over yet.
-    await harness.maintain();
-    expect(harness.resolvedEvents).toEqual([]);
-    harness.advance(9 * 60_000);
-    await harness.maintain();
     expect(harness.resolvedEvents).toMatchObject([
       { id: lost.eventId, mmsi: A, reason: 'slowed down' },
     ]);
     expect(marked).toEqual([lost.eventId]);
+    await harness.maintain();
+    expect(harness.resolvedEvents).toHaveLength(1);
 
     // A failing loadUnannounced does not fail the activation.
     failing = true;

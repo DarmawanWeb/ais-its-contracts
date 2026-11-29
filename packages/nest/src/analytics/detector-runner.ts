@@ -177,7 +177,7 @@ export class DetectorRunner
       );
       if (unannounced > 0)
         this.logger.log(
-          `Queued ${unannounced} resolution(s) whose announcement may have been lost`,
+          `Announced ${unannounced} resolution(s) whose announcement may have been lost`,
         );
     }
     const warmed = await this.vessels.warmUp();
@@ -271,7 +271,7 @@ export class DetectorRunner
           : 'kept the open alerts (no loadOpen)') +
         `, published ${flushed.published + flushed.resolutionsPublished} pending alert event(s)` +
         (activation.unannounced > 0
-          ? `, queued ${activation.unannounced} unannounced resolution(s)`
+          ? `, announced ${activation.unannounced} resolution(s) left unannounced`
           : '') +
         `, re-seeded ${activation.vesselsReseeded} vessel state(s)`,
     );

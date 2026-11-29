@@ -107,11 +107,13 @@ describe('exclusive consumers paused past the pinned TTL (SIGSTOP)', () => {
     mmsi: number,
     definition: DurableConsumerDefinition,
     beforePause?: () => Promise<void>,
+    ackWaitMs?: number,
   ): Promise<InstanceProcess> {
     const instance = await startInstanceProcess({
       natsUrl: testInfra().natsUrl,
       definition,
       pinnedTtlMs: 3000,
+      ackWaitMs,
       slowMinutes: { '1': 3000 },
     });
     instances.push(instance);
@@ -189,6 +191,75 @@ describe('exclusive consumers paused past the pinned TTL (SIGSTOP)', () => {
         .filter((d) => d.minute === 2 || d.minute === 3)
         .map((d) => d.deliveryCount),
     ).toEqual([2, 2]);
+    expect(b.state).toBe('active');
+  }, 60_000);
+
+  it('leaves what it buffered to the server when the pause outlasted the ack wait: the new active instance handles each message once', async () => {
+    const mmsi = base + 3;
+    const definition = fuelConsumer(mmsi);
+    const deliveries: { minute: number; deliveryCount: number }[] = [];
+    // b is slow on minute 1: when a resumes nothing is acknowledged yet, so
+    // the server would accept a nak of a's old deliveries of 2 and 3 (above
+    // its ack floor, pending under b's redeliveries) and deliver them to b
+    // once more.
+    const b = new DurableConsumerRunner(
+      app.get(NatsConsumerRuntime),
+      durableHandlerSettings({
+        consumer: definition,
+        exclusive: { pinnedTtlMs: 3000 },
+        ackWaitMs: 4000,
+      }),
+      async (event: AnyEventEnvelope, context: EventContext) => {
+        if (event.type !== EVENT_TYPES.FUEL_READING_RECORDED) return;
+        deliveries.push({
+          minute: event.data.fuelMeTon,
+          deliveryCount: context.deliveryCount,
+        });
+        await sleep(event.data.fuelMeTon === 1 ? 3000 : 1000);
+      },
+      'b.handler',
+    );
+    const a = await pausedWithBufferedMessages(
+      mmsi,
+      definition,
+      async () => {
+        await b.start();
+        runners.push(b);
+        await sleep(300);
+        expect(b.state).toBe('starting');
+      },
+      4000,
+    );
+    // Longer than the TTL and the ack wait: the server pins b and
+    // redelivers 1, 2 and 3 to it.
+    await waitFor(() => deliveries.some((d) => d.minute === 1), {
+      timeoutMs: 10_000,
+    });
+    await sleep(2000);
+    const before = a.events.length;
+    a.child.kill('SIGCONT');
+    await waitFor(
+      () =>
+        a.events
+          .slice(before)
+          .filter(
+            (event) =>
+              event.kind === 'consumed' && event.outcome === 'returned',
+          ).length === 2,
+      { timeoutMs: 15_000 },
+    );
+    await waitFor(
+      () => [2, 3].every((m) => deliveries.some((d) => d.minute === m)),
+      { timeoutMs: 15_000 },
+    );
+    // Long enough for a third delivery after a nak (1 s) behind b's handler.
+    await sleep(6000);
+    for (const minute of [1, 2, 3])
+      expect(
+        deliveries.filter((d) => d.minute === minute),
+        `minute ${minute}`,
+      ).toHaveLength(1);
+    expect(handledMinutes(a.events)).toEqual([1]);
     expect(b.state).toBe('active');
   }, 60_000);
 

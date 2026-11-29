@@ -3,7 +3,11 @@ import * as z from 'zod';
 import { IsoDateTimeSchema } from '../api/datetime.js';
 import { ERROR_CODE_PATTERN } from '../api/error-codes.js';
 import { MmsiSchema } from '../domain/ais.js';
-import { AlertStatusSchema } from '../domain/alerts.js';
+import {
+  AlertMessageKeySchema,
+  AlertMessageParamsSchema,
+  AlertStatusSchema,
+} from '../domain/alerts.js';
 import {
   BBoxSchema,
   type GeoPoint,
@@ -14,7 +18,11 @@ import {
   type AisPositionRecordedV1,
   AisPositionRecordedV1Schema,
 } from '../events/payloads/ais.js';
-import { AlertRaisedV1Schema } from '../events/payloads/alert.js';
+import { UuidSchema } from '../domain/id.js';
+import {
+  ALERT_RESOLUTION_REASON_MAX_LENGTH,
+  AlertRaisedV1Schema,
+} from '../events/payloads/alert.js';
 import type { CiiUpdatedV1 } from '../events/payloads/emission.js';
 import {
   type SafetyVesselStateV1,
@@ -177,8 +185,49 @@ export const RealtimeAlertSchema = z
       .min(1)
       .describe('Occurrences merged into this alert (same dedupKey)'),
     data: alert.data,
+    messageKey: AlertMessageKeySchema.nullable()
+      .optional()
+      .describe(
+        'Localizable key of title/message (data.messageKey of the raise); null or absent: show the English text',
+      ),
+    messageParams: AlertMessageParamsSchema.nullable()
+      .optional()
+      .describe('Values of messageKey; null or absent together with it'),
+    resolvedAt: IsoDateTimeSchema.nullable()
+      .optional()
+      .describe(
+        'When it was resolved: the action of the user or the end of the condition (resolvedAt of alert.resolved.v1); null while unresolved',
+      ),
+    resolvedBy: UuidSchema.nullable()
+      .optional()
+      .describe(
+        'User who resolved it; null while unresolved and when its detector resolved it (resolutionEventId set)',
+      ),
+    resolutionEventId: UuidSchema.nullable()
+      .optional()
+      .describe(
+        'Envelope id of the alert.resolved.v1 that resolved it; null when a user resolved it or it is unresolved',
+      ),
+    resolutionReason: z
+      .string()
+      .max(ALERT_RESOLUTION_REASON_MAX_LENGTH)
+      .nullable()
+      .optional()
+      .describe(
+        'Why the detector ended the condition (English reason of alert.resolved.v1); null otherwise',
+      ),
+    resolutionMessageKey: AlertMessageKeySchema.nullable()
+      .optional()
+      .describe(
+        'Localizable key of resolutionReason (data.messageKey of alert.resolved.v1); null otherwise',
+      ),
+    resolutionMessageParams: AlertMessageParamsSchema.nullable()
+      .optional()
+      .describe('Values of resolutionMessageKey; null together with it'),
   })
-  .describe('Alert (inbox view)');
+  .describe(
+    'Alert (inbox view). The message and resolution members are optional (contracts >= 0.4.2): producers on 0.4.1 do not send them, and clients then fetch GET /alerts/:id for the resolution details.',
+  );
 
 /** An alert as delivered to clients. */
 export type RealtimeAlert = z.infer<typeof RealtimeAlertSchema>;

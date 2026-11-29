@@ -17,6 +17,10 @@ import type {
 import { headers as natsHeaders } from '@nats-io/transport-node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  resetShutdownDeadline,
+  startShutdownDeadline,
+} from '../common/shutdown-deadline.js';
 import { MetricsService } from '../metrics/metrics.service.js';
 import { durableConsumerConfig } from './consumer-config.js';
 import {
@@ -29,6 +33,7 @@ import {
   pinContactTimeoutMsFor,
   pullExpiresMsFor,
   RETURNED_MESSAGE_DELAY_MS,
+  stopReleaseBoundMs,
 } from './durable-consumer-runner.js';
 import {
   durableHandlerSettings,
@@ -209,6 +214,8 @@ interface Harness {
   readonly metrics: MetricsService;
   /** Pin reported by `consumers.info()` (for the release on stop). */
   pinned: string | undefined;
+  /** `false`: JetStream API requests never answer (a frozen server). */
+  answering: boolean;
 }
 
 function harness(
@@ -224,17 +231,23 @@ function harness(
   const metrics = new MetricsService();
   const unpin = vi.fn(() => Promise.resolve(true));
   const publish = vi.fn(() => Promise.resolve({ seq: 1, duplicate: false }));
-  const state: { pinned: string | undefined } = { pinned: undefined };
+  const state: { pinned: string | undefined; answering: boolean } = {
+    pinned: undefined,
+    answering: true,
+  };
+  const never = new Promise<never>(() => undefined);
   const manager = {
     consumers: {
       info: () =>
-        Promise.resolve({
-          config: durableConsumerConfig(settings),
-          priority_groups:
-            state.pinned === undefined
-              ? []
-              : [{ group: 'active', pinned_client_id: state.pinned }],
-        }),
+        !state.answering
+          ? never
+          : Promise.resolve({
+              config: durableConsumerConfig(settings),
+              priority_groups:
+                state.pinned === undefined
+                  ? []
+                  : [{ group: 'active', pinned_client_id: state.pinned }],
+            }),
       unpin,
     },
   };
@@ -316,6 +329,12 @@ function harness(
     },
     set pinned(value) {
       state.pinned = value;
+    },
+    get answering() {
+      return state.answering;
+    },
+    set answering(value) {
+      state.answering = value;
     },
   };
 }
@@ -574,6 +593,17 @@ describe('pinContactTimeoutMsFor', () => {
   });
 });
 
+describe('stopReleaseBoundMs', () => {
+  it('waits at most 2 s for the release of the pin, and leaves 7 s of a shutdown deadline to the hooks after it (K3)', () => {
+    expect(stopReleaseBoundMs(undefined)).toBe(2000);
+    expect(stopReleaseBoundMs(30_000)).toBe(2000);
+    expect(stopReleaseBoundMs(9000)).toBe(2000);
+    expect(stopReleaseBoundMs(8000)).toBe(1000);
+    expect(stopReleaseBoundMs(7000)).toBe(0);
+    expect(stopReleaseBoundMs(0)).toBe(0);
+  });
+});
+
 describe('DurableConsumerRunner pin watchdog (contact loss and pauses)', () => {
   const running: DurableConsumerRunner[] = [];
   afterEach(async () => {
@@ -766,6 +796,131 @@ describe('DurableConsumerRunner pin watchdog (contact loss and pauses)', () => {
     ]);
     expect(h.states).toEqual(['active', 'standby', 'active']);
   });
+
+  it('after a pause longer than the ack wait, leaves what it buffered to the server instead of naking it (K2)', async () => {
+    const clock = jumpClock();
+    const slow = deferred();
+    const h: Harness = harness(
+      durableHandlerSettings({
+        consumer: definition(),
+        exclusive: { pinnedTtlMs: 3000 },
+        ackWaitMs: 4000,
+        backoffMs: [100],
+      }),
+      {
+        clock: clock.now,
+        handler: () =>
+          h.handled.length === 2 ? slow.promise : Promise.resolve(),
+      },
+    );
+    const consume = await activeOn(h, 'pin-1');
+    // One message in its handler, one waiting behind it in the process.
+    const running = fakeMessage('pin-1');
+    const queued = fakeMessage('pin-1');
+    consume.messages.push(running);
+    consume.messages.push(queued);
+    await until(() => h.handled.length === 2);
+    // The process did not run for 6 s (> ack wait 4 s): the server may have
+    // redelivered both meanwhile. One more arrives from the socket buffers.
+    clock.jump(6000);
+    const late = fakeMessage('pin-1');
+    consume.messages.push(late);
+    consume.statuses.push({ type: 'heartbeat' } as ConsumerNotification);
+    await until(() => h.states.includes('standby'));
+    // The deactivation hook waits for the running handler.
+    slow.resolve();
+    await vi.waitFor(async () => {
+      expect(await returnedCount(h)).toMatch(/outcome="returned"\} 2/);
+    });
+    await until(() => laterHooks(h).length === 2);
+    expect(laterHooks(h)).toEqual([
+      'deactivated:paused:pin-1:-',
+      'activated:pinned:pin-1:pin-1',
+    ]);
+    // The running handler finishes (documented residual); the others are
+    // neither acknowledged nor nak'd: the server's redelivery is the only one.
+    expect(running.settled).toEqual(['ack']);
+    expect(queued.settled).toEqual([]);
+    expect(late.settled).toEqual([]);
+    expect(await returnedCount(h)).not.toMatch(/outcome="nak"/);
+    const deactivations = await h.metrics.registry.getSingleMetricAsString(
+      'aisits_events_consumer_deactivations_total',
+    );
+    expect(deactivations).toMatch(/consumer="unit-runner",reason="paused"\} 1/);
+    // The server's redeliveries are handled once, after the reload.
+    const redelivered = [fakeMessage('pin-1', 2), fakeMessage('pin-1', 2)];
+    for (const message of redelivered) consume.messages.push(message);
+    consume.statuses.push({ type: 'heartbeat' } as ConsumerNotification);
+    await until(() => h.handled.length === 4);
+    expect(redelivered.map((m) => m.settled)).toEqual([['ack'], ['ack']]);
+  }, 10_000);
+
+  it('leaves the messages it held when it lost contact to the server: a nak could reach it after it redelivered them (K2)', async () => {
+    const slow = deferred();
+    const h: Harness = harness(exclusiveSettings(3000), {
+      handler: () =>
+        h.handled.length === 2 ? slow.promise : Promise.resolve(),
+    });
+    const consume = await activeOn(h, 'pin-1');
+    const running = fakeMessage('pin-1');
+    const queued = fakeMessage('pin-1');
+    consume.messages.push(running);
+    consume.messages.push(queued);
+    await until(() => h.handled.length === 2);
+    // No heartbeat arrives: contact lost after the bound.
+    await until(() => h.runner.state === 'standby', 4000);
+    slow.resolve();
+    await vi.waitFor(async () => {
+      expect(await returnedCount(h)).toMatch(/outcome="returned"\} 1/);
+    });
+    expect(running.settled).toEqual(['ack']);
+    expect(queued.settled).toEqual([]);
+    expect(
+      await h.metrics.registry.getSingleMetricAsString(
+        'aisits_events_consumer_deactivations_total',
+      ),
+    ).toMatch(/consumer="unit-runner",reason="contact_lost"\} 1/);
+  }, 10_000);
+
+  it('stops at once after a contact loss while the server never answers: the re-subscription never delays the stop (K3)', async () => {
+    const h = harness(exclusiveSettings(3000));
+    await activeOn(h, 'pin-1');
+    // A frozen server: the connection stays up, JetStream requests never answer.
+    h.answering = false;
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await until(() => h.runner.state === 'standby', 4000);
+    // supervise() now waits for the server (release of the abandoned pin).
+    await sleep(2300);
+    startShutdownDeadline(5000);
+    try {
+      const startedAt = performance.now();
+      await h.runner.stop(500);
+      expect(performance.now() - startedAt).toBeLessThan(400);
+    } finally {
+      resetShutdownDeadline();
+    }
+    // Less than 7 s of the shutdown budget left: no release at stop either.
+    expect(h.unpin).not.toHaveBeenCalled();
+    expect(h.consumes).toHaveLength(1);
+  }, 10_000);
+
+  it('bounds the release of the pin at stop by 2 s when the server never answers (K3)', async () => {
+    const h = harness(exclusiveSettings());
+    await activeOn(h, 'pin-1');
+    h.answering = false;
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const startedAt = performance.now();
+    await h.runner.stop(500);
+    const took = performance.now() - startedAt;
+    expect(took).toBeGreaterThanOrEqual(1900);
+    expect(took).toBeLessThan(2800);
+    expect(h.events.at(-1)).toBe('deactivated:stopped:pin-1:-');
+    expect(warn.mock.calls.map((call) => String(call[0]))).toContainEqual(
+      'Releasing the pin did not finish within 2000 ms (server not answering): the server moves it after its TTL',
+    );
+  }, 10_000);
 
   it('runs no watchdog for shared consumers', async () => {
     const clock = jumpClock();

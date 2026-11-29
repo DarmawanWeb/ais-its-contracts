@@ -21,32 +21,17 @@ import type { BaseConfig } from '../config/env-schema.js';
 import { ForbiddenError, UnauthorizedError } from '../errors/domain-error.js';
 import { AccessTokenVerifier } from './access-token-verifier.service.js';
 import { ApiKeyVerifier } from './api-key-verifier.js';
-import {
-  API_KEY_SCOPES_KEY,
-  IS_INTERNAL_KEY,
-  IS_PUBLIC_KEY,
-  PLATFORM_ADMIN_KEY,
-  REQUIRED_PERMISSIONS_KEY,
-} from './decorators.js';
 import { internalTokenMatches } from './internal-token.js';
 import type { Principal } from './principal.js';
 import { setRequestPrincipal } from './request-principal.js';
+import {
+  type RouteRequirements,
+  routeRequirementsOf,
+} from './route-requirements.js';
 
 function header(request: FastifyRequest, name: string): string | undefined {
   const value = request.headers[name.toLowerCase()];
   return typeof value === 'string' ? value : value?.[0];
-}
-
-/** The guard metadata of one route, with handler-level declarations taking precedence. */
-interface RouteRequirements {
-  readonly internal: boolean;
-  readonly public: boolean;
-  /** Permissions of the handler and its controller (merged). */
-  readonly permissions: readonly Permission[];
-  /** API-key scopes, when the route accepts API keys. */
-  readonly scopes: readonly ApiKeyScope[] | undefined;
-  /** `@RequirePlatformAdmin()` on the handler or its controller. */
-  readonly platformAdmin: boolean;
 }
 
 /**
@@ -126,60 +111,11 @@ export class AuthGuard implements CanActivate {
 
   /** Reads the route metadata; handler-level requirements win over controller-level openings. */
   private requirementsOf(context: ExecutionContext): RouteRequirements {
-    const handler = context.getHandler();
-    const controller = context.getClass();
-    const targets = [handler, controller];
-    const ownPermissions =
-      this.reflector.get<Permission[] | undefined, string>(
-        REQUIRED_PERMISSIONS_KEY,
-        handler,
-      ) ?? [];
-    const ownScopes = this.reflector.get<
-      readonly ApiKeyScope[] | undefined,
-      string
-    >(API_KEY_SCOPES_KEY, handler);
-    const ownPlatformAdmin =
-      this.reflector.get<boolean | undefined, string>(
-        PLATFORM_ADMIN_KEY,
-        handler,
-      ) === true;
-    const ownRequirements =
-      ownPermissions.length > 0 || ownScopes !== undefined || ownPlatformAdmin;
-    const publicHandler =
-      this.reflector.get<boolean | undefined, string>(
-        IS_PUBLIC_KEY,
-        handler,
-      ) === true;
-    const publicController =
-      this.reflector.get<boolean | undefined, string>(
-        IS_PUBLIC_KEY,
-        controller,
-      ) === true;
-    return {
-      internal:
-        this.reflector.getAllAndOverride<boolean | undefined, string>(
-          IS_INTERNAL_KEY,
-          targets,
-        ) === true,
-      public: publicHandler || (publicController && !ownRequirements),
-      permissions: this.reflector.getAllAndMerge<Permission[], string>(
-        REQUIRED_PERMISSIONS_KEY,
-        targets,
-      ),
-      platformAdmin:
-        this.reflector.getAllAndOverride<boolean | undefined, string>(
-          PLATFORM_ADMIN_KEY,
-          targets,
-        ) === true,
-      scopes:
-        ownScopes ??
-        (ownPermissions.length > 0
-          ? undefined
-          : this.reflector.get<readonly ApiKeyScope[] | undefined, string>(
-              API_KEY_SCOPES_KEY,
-              controller,
-            )),
-    };
+    return routeRequirementsOf(
+      this.reflector,
+      context.getHandler(),
+      context.getClass(),
+    );
   }
 
   /** Explains a denied non-HTTP handler once per handler. */

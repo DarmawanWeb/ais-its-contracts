@@ -63,6 +63,7 @@ const runner = new DurableConsumerRunner(
   durableHandlerSettings({
     consumer: config.definition,
     exclusive: { pinnedTtlMs: config.pinnedTtlMs },
+    ackWaitMs: config.ackWaitMs,
     backoffMs: [500],
   }),
   async (event, context) => {

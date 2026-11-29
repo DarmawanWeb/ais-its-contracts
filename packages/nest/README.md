@@ -508,6 +508,12 @@ the result is deep-frozen. `AppConfig<typeof schema>` is its type.
 | `SHUTDOWN_TIMEOUT_MS`                                 | `30000`                                                                         | graceful shutdown deadline                          |
 | `TRUSTED_PROXIES`                                     | `loopback,linklocal,uniquelocal`                                                | production: the gateway's address or CIDR only      |
 | `NATS_DURABLE_PREFIX`                                 | empty                                                                           | prefix of every durable name (shared test servers)  |
+| `NATS_USER` / `NATS_PASSWORD`                         | unset                                                                           | NATS user of the service (secret)                   |
+| `NATS_TOKEN`                                          | unset                                                                           | token authentication (secret)                       |
+| `NATS_CREDS_FILE`                                     | unset                                                                           | decentralized JWT `.creds` file, read per connect   |
+| `NATS_NKEY_SEED`                                      | unset                                                                           | user nkey seed `SU…` (secret)                       |
+| `NATS_TLS_CA_FILE`                                    | unset                                                                           | CA bundle of the server certificate; requires TLS   |
+| `NATS_ALLOW_ANONYMOUS`                                | `false`                                                                         | production without credentials, no warning          |
 
 Helpers for service variables: `envInteger(min, max?)`, `envBoolean()` (`true/false/1/0/yes/no/on/off`),
 `envList()`, `envUrl(protocols)`. Inject the configuration with `@InjectConfig()`
@@ -701,6 +707,8 @@ timeout; drizzle (`drizzle-orm/node-postgres`, pass `schema` for relational quer
   `retryDelayMs` (a number or `(retry) => ms`, default random 10–50 ms). `onRetry({ retry,
 retries, sqlState, delayMs, error })` is called for every re-run (after the rollback, before
   the pause), e.g. to count re-runs by SQLSTATE; an exception it throws never changes the outcome.
+  `error` is already sanitized (`sanitizeError`: a `SanitizedDatabaseError` without the bound
+  values drizzle's message carries), so `logger.warn({ err: retry.error }, …)` is safe.
 - SQLSTATEs: `sqlStateOf(error)` follows the `cause` chain (drizzle wraps driver errors) and
   returns the 5-character code; `isUniqueViolation(error, constraint?)`; `PG_SQLSTATES`
   (`UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `CHECK_VIOLATION`, `NOT_NULL_VIOLATION`,
@@ -845,6 +853,17 @@ async onPosition(event: ConsumerEnvelope<'emission-positions'>, context: EventCo
   `pinned_client`, default TTL 30 s) delivers to one replica; the others stand by and take over
   when it stops pulling — see [Exclusive consumers](#exclusive-consumers-hot-standby).
 - `NATS_DURABLE_PREFIX` prefixes every durable name (test suites sharing one server).
+- **Authentication (kit ≥ 0.3.2).** One of `NATS_USER` + `NATS_PASSWORD`, `NATS_TOKEN`,
+  `NATS_CREDS_FILE` (decentralized JWT; the file is read on every connect, so a rotated file is
+  picked up) or `NATS_NKEY_SEED`; `user:password@` or `token@` in the `NATS_URL` entries works too
+  (nats.js ignores userinfo, the kit strips it and passes it as credentials, the same in every
+  URL). Two methods, a user without password or a missing file fail the configuration. `tls://`
+  URLs require TLS; `NATS_TLS_CA_FILE` names the CA that signs the server certificate (and
+  requires TLS for every URL). The startup line names the method (`Connected to NATS nats:4222
+as a user (password)`); in production a connection without credentials logs a warning unless
+  `NATS_ALLOW_ANONYMOUS=true` (a bus protected otherwise, e.g. by a network policy) — the next
+  minor release will refuse to start instead. `resolveNatsCredentials` (`.`) and
+  `natsConnectionSettings` (`./nats`) expose the rules to tools.
 - Shutdown stops pulling, waits for in-flight handlers up to `drainTimeoutMs` (then aborts
   `context.signal`) and naks what was not started. Handlers must be idempotent (redeliveries
   happen; see `withIdempotency`).
@@ -867,7 +886,11 @@ async onPosition(event: ConsumerEnvelope<'emission-positions'>, context: EventCo
   `{ consumer, stream, pinId, previous, reason: 'pinned' | 'unpinned' | 'stopped' | 'contact_lost' | 'paused' }`).
   Dispatch waits until `onConsumerActivated` settled, so state reloaded there is complete before
   the first message of the new pin; a failing hook naks with backoff (dead-letters the message on
-  its last delivery). `aisits_events_consumer_activations_total{consumer}` counts activations.
+  its last delivery). `aisits_events_consumer_activations_total{consumer}` counts activations
+  (also the re-activation after a confirmed pause), and
+  `aisits_events_consumer_deactivations_total{consumer,reason}` counts the ends of active periods
+  by reason (`unpinned`, `contact_lost`, `paused`, `stopped`): alert on `contact_lost` and
+  `paused`, which a normal takeover (`unpinned`) or rolling update (`stopped`) never produce.
 - **Cut off from NATS: the pin is given up.** The server unpins an instance `pinnedTtlMs` after
   the last pull carrying its pin reached it. An active instance that has had no confirmed contact
   with the server (a message, an idle heartbeat, a pull status) for
@@ -891,6 +914,25 @@ async onPosition(event: ConsumerEnvelope<'emission-positions'>, context: EventCo
   `previous === pinId` for the same pin — before any message is dispatched; otherwise it
   subscribes afresh as a standby. A handler that was already running when the process stopped
   finishes after the pause (the deactivation hook waits for it).
+- **Returned, not nak'd, when the server may have redelivered it.** A buffered message whose ack
+  deadline may have passed — a pause longer than `ackWaitMs` (less a margin of at most 1 s), or
+  any message held when the contact was lost — is neither acknowledged nor nak'd (still outcome
+  `returned`): the server may already have redelivered it to the active instance, and a nak of
+  the old delivery would deliver it there once more. The server's own redelivery (after
+  `ackWaitMs`) is then the only one, so a pause or partition never makes the active instance
+  handle a message twice.
+- **Order across a pause.** Returned messages come back as redeliveries, after newer messages of
+  the same subject that arrived meanwhile: per-subject order is not kept across a pause (or a
+  failover). The Detector SDK ignores a position older than the vessel's newest state
+  (`aisits_detector_positions_total{outcome="stale"}`), so positions buffered across a pause the
+  instance survives may never reach the detectors; handlers that need every message in order must
+  tolerate (or reorder) late redeliveries.
+- **Stopping while the server does not answer.** `stop()` never waits for the JetStream requests
+  of a re-subscription in progress (e.g. after `contact_lost`), and the release of the pin at stop
+  waits at most 2 s (and at most what is left of the `SHUTDOWN_TIMEOUT_MS` budget less 7 s:
+  skipped below that, the server moves the pin after its TTL), so `SIGTERM`
+  during a NATS outage ends well within the shutdown budget and leaves room for the bounded
+  connection drain.
 - **State.** `EventConsumers.state(name)` and `ConsumerHealth.state` report `starting`,
   `active`, `standby` or `shared` (not exclusive). Reading the runner's `state` first checks for a
   pause, so a timer that fires right after `SIGCONT` sees `standby`, not a stale `active`.
@@ -1058,10 +1100,17 @@ platform-wide operations (e.g. `POST /vessels/:id/republish`): it combines with
 `x-required-roles: ['super_admin']` and a sentence in its description (added by
 `buildOpenApiDocument`, so `exportOpenApi` documents it) that matches what the guards answer on
 that route: `PLATFORM_ADMIN_DESCRIPTION` ("other users and API keys get 403
-PLATFORM_ADMIN_REQUIRED") when it accepts API keys (`@AllowApiKey`, `x-api-key-scopes`), else
+PLATFORM_ADMIN_REQUIRED") when it accepts API keys (`@AllowApiKey`), else
 `PLATFORM_ADMIN_WITHOUT_API_KEYS_DESCRIPTION` ("other users get 403 PLATFORM_ADMIN_REQUIRED, and
 API keys are not accepted on this route (401 INVALID_API_KEY)"). An operation whose own
-description already names `PLATFORM_ADMIN_REQUIRED` keeps its own wording.
+description already names `PLATFORM_ADMIN_REQUIRED` keeps its own wording. `buildOpenApiDocument`
+reads each route's decorators with the guard's own precedence (`@nestjs/swagger` copies
+controller-level extensions onto every route, the guard does not): a handler with its own
+`@RequirePermissions` under a controller-level `@AllowApiKey` gets the 401 sentence, and a
+handler-level `@Public()` (or `@Internal()`) under a controller-level `@RequirePlatformAdmin()`
+gets no sentence and no `x-required-roles`. (It maps operations to handlers by their default
+`operationId`; an operation with its own `@ApiOperation({ operationId })` falls back to its
+`x-api-key-scopes`.)
 
 - Access tokens: EdDSA, `iss`/`aud` from config, 30 s clock tolerance, contracts claim schema;
   keys from the remote JWKS (`AUTH_JWKS_URL`) unless `keyResolver` is given (the auth service plugs
@@ -1193,11 +1242,15 @@ process crashes in that window, give the persistence hook `loadUnannounced()` an
 `onResolved`, mark the row announced in `onResolutionPublished`, and return the resolved rows with
 an event id and no announcement mark (`UnannouncedResolution`: the occurrence as it ended —
 `publishedAt` = its last published raise —, `resolvedAt`, `reason`, `data`, `eventId`) from
-`loadUnannounced`. The runner queues them on every activation (at startup without an exclusive
-consumer; `DetectorActivation.unannounced` counts them) with their stored event id, so consumers
-deduplicate a second announcement; they go out when the rest of the cooldown has passed, and a
-re-raise within it reopens the occurrence as before. Both hooks are optional: without them a crash
-within the cooldown still loses the announcement. **Ticks run only on the active instance**; `onZoneChanged` / `onVesselChanged`
+`loadUnannounced`. The runner announces them **at once** on every activation (at startup without
+an exclusive consumer; `DetectorActivation.unannounced` counts them) with their stored event id,
+as the deactivation of the instance that resolved them would have, and **without restoring the
+key's cooldown**: the previous instance may still be alive (cut off, paused) and announce the
+same resolution itself — the same event id, which consumers deduplicate — so a later signal of the
+key raises a new occurrence, as after any failover, instead of silently reopening one that
+subscribers saw end. Likewise, a resolution published before its cooldown ended (a deactivation
+flush) drops the key's cooldown entry. Both hooks are optional: without them a crash within the
+cooldown still loses the announcement. **Ticks run only on the active instance**; `onZoneChanged` / `onVesselChanged`
 run on every instance, so check `context.isActive()` before raising or resolving there. A
 graceful stop releases the pin at once, so services may run two or more replicas with **rolling
 updates** (no `Recreate` strategy needed). Without `loadOpen` a takeover keeps the standby's own
@@ -1402,7 +1455,8 @@ module's `providers` as well (that would be a second instance).
 (hooks include `onActivated` and `onDeactivated`), `aisits_detector_positions_total{outcome}`,
 `aisits_detector_alert_resolutions_total{detector}` (resolutions by `context.alerts.resolve()`)
 and `aisits_detector_activations_total{outcome="completed"|"failed"}`; the exclusive position
-consumer also counts `aisits_events_consumer_activations_total{consumer}`.
+consumer also counts `aisits_events_consumer_activations_total{consumer}` and
+`aisits_events_consumer_deactivations_total{consumer,reason}`.
 
 ### Testing a detector without NATS (`DetectorTestHarness`)
 

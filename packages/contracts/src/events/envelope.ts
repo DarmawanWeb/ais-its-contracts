@@ -64,6 +64,6 @@ export interface EventEnvelope<TData = unknown, TType extends string = string> {
  */
 export const EventEnvelopeSchema = EventEnvelope(
   z.unknown().refine((value) => value !== undefined, {
-    message: 'Invalid input: expected data, received undefined',
+    error: 'Invalid input: expected data, received undefined',
   }),
 ).describe('Event envelope');

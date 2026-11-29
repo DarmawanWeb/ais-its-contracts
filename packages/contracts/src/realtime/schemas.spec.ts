@@ -182,6 +182,51 @@ describe('server → client messages', () => {
     ).toBe(false);
   });
 
+  it('carries the optional message and resolution members of an alert', () => {
+    // Producers on contracts 0.4.1 send none of them.
+    const plain = RealtimeAlertSchema.parse(ALERT);
+    expect(plain).not.toHaveProperty('resolvedAt');
+    expect(plain).not.toHaveProperty('messageKey');
+    const resolved: RealtimeAlert = {
+      ...ALERT,
+      status: 'resolved',
+      messageKey: 'safety.ews.anchored_near_pipeline',
+      messageParams: { vessel: 'KM Bahari (MMSI 525005223)', distanceM: 300 },
+      resolvedAt: '2026-05-01T10:30:00.000Z',
+      resolvedBy: null,
+      resolutionEventId: '0190d6f4-1b40-7c3e-9f3a-5b7a2b9c1d0e',
+      resolutionReason: 'safe: not at anchor within the warning distance',
+      resolutionMessageKey: 'safety.ews.resolved_safe',
+      resolutionMessageParams: {},
+    };
+    expect(RealtimeAlertSchema.parse(resolved)).toEqual(resolved);
+    const nulls = {
+      ...ALERT,
+      messageKey: null,
+      messageParams: null,
+      resolvedAt: null,
+      resolvedBy: null,
+      resolutionEventId: null,
+      resolutionReason: null,
+      resolutionMessageKey: null,
+      resolutionMessageParams: null,
+    };
+    expect(RealtimeAlertSchema.parse(nulls)).toEqual(nulls);
+    for (const invalid of [
+      { messageKey: 'NotAKey' },
+      { messageKey: 'single' },
+      { messageParams: { nested: { a: 1 } } },
+      { resolvedAt: 'yesterday' },
+      { resolvedBy: 'someone' },
+      { resolutionReason: 'x'.repeat(501) },
+    ]) {
+      expect(
+        RealtimeAlertSchema.safeParse({ ...ALERT, ...invalid }).success,
+        JSON.stringify(invalid).slice(0, 60),
+      ).toBe(false);
+    }
+  });
+
   it('validates errors and acknowledgements', () => {
     expect(RealtimeErrorSchema.parse({ code: 'UNAUTHORIZED' })).toEqual({
       code: 'UNAUTHORIZED',

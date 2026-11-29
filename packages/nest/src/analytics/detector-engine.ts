@@ -31,9 +31,9 @@ export interface DetectorActivationOptions {
   readonly loadOpen?: (() => Promise<readonly OpenAlert[]>) | undefined;
   /**
    * Source of the resolutions whose announcement may have been lost,
-   * normally `AlertPersistence.loadUnannounced`: queued after the reload
-   * (`AlertEmitter.restoreUnannounced`, enabled detectors only). A failure
-   * is logged and does not fail the activation.
+   * normally `AlertPersistence.loadUnannounced`: announced at once after the
+   * reload (`AlertEmitter.restoreUnannounced`, enabled detectors only). A
+   * failure is logged and does not fail the activation.
    */
   readonly loadUnannounced?:
     (() => Promise<readonly UnannouncedResolution[]>) | undefined;
@@ -51,7 +51,7 @@ export interface DetectorActivation {
   readonly flushed: AlertPublicationResult;
   /** Vessel states re-seeded from the state mirror (0 without one). */
   readonly vesselsReseeded: number;
-  /** Resolutions queued for announcement from `loadUnannounced` (0 without it). */
+  /** Resolutions taken over from `loadUnannounced` and announced (or pending after a failed publication); 0 without it. */
   readonly unannounced: number;
 }
 
@@ -205,12 +205,13 @@ export class DetectorEngine {
   }
 
   /**
-   * Queues the resolutions of the enabled detectors whose announcement may
-   * have been lost (`AlertPersistence.loadUnannounced`); best effort (a
-   * failure is logged). Called on activation, and by the runner at startup
-   * when it has no exclusive consumer.
+   * Announces the resolutions of the enabled detectors whose announcement
+   * may have been lost (`AlertPersistence.loadUnannounced`,
+   * `AlertEmitter.restoreUnannounced`); best effort (a failure is logged).
+   * Called on activation, and by the runner at startup when it has no
+   * exclusive consumer.
    *
-   * @returns how many were queued.
+   * @returns how many were taken over.
    */
   async restoreUnannounced(
     load: (() => Promise<readonly UnannouncedResolution[]>) | undefined,

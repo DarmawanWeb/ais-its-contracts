@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { Pool, PoolClient } from 'pg';
 
-import { PG_SQLSTATES, sqlStateOf } from './errors.js';
+import { PG_SQLSTATES, sanitizeError, sqlStateOf } from './errors.js';
 
 /** Transaction isolation levels. */
 export type IsolationLevel =
@@ -28,8 +28,9 @@ export interface TransactionOptions {
   readonly retryDelayMs?: number | ((retry: number) => number) | undefined;
   /**
    * Called for every re-run, after the rollback and before the pause (log
-   * or count them, e.g. a counter by `sqlState`). An exception it throws is
-   * ignored: it never changes the outcome of the transaction.
+   * or count them, e.g. a counter by `sqlState`; `retry.error` is
+   * sanitized, safe to log as `{ err: retry.error }`). An exception it
+   * throws is ignored: it never changes the outcome of the transaction.
    */
   readonly onRetry?: ((retry: TransactionRetry) => void) | undefined;
 }
@@ -44,7 +45,11 @@ export interface TransactionRetry {
   readonly sqlState: string;
   /** Pause before the re-run, ms. */
   readonly delayMs: number;
-  /** Error of the failed attempt (as thrown by `fn`, possibly drizzle-wrapped). */
+  /**
+   * Error of the failed attempt, sanitized with `sanitizeError` (a
+   * drizzle-wrapped or driver error becomes a `SanitizedDatabaseError`
+   * without the statement's bound values): safe to log as `{ err: … }`.
+   */
   readonly error: unknown;
 }
 
@@ -122,7 +127,7 @@ export async function withTransaction<T>(
         attempt >= retries
       )
         throw error;
-      failure = { error, sqlState };
+      failure = { error: sanitizeError(error), sqlState };
     } finally {
       client.release(broken);
     }

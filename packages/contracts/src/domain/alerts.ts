@@ -278,6 +278,39 @@ export function alertTypeLabel(type: AlertType, locale: Locale = 'en'): string {
 }
 
 /**
+ * Short labels of the registry alert types: the detector names of the
+ * analytics pages (navigation, page titles), for badges, chips and toasts
+ * where {@link ALERT_TYPES} `label` is too long.
+ */
+export const ALERT_TYPE_SHORT_LABELS: Readonly<
+  Record<KnownAlertType, LocalizedText>
+> = {
+  ews: { en: 'Pipeline EWS', id: 'EWS Pipa' },
+  collision: { en: 'Collision Risk', id: 'Risiko Tubrukan' },
+  transhipment: { en: 'Transhipment', id: 'Transhipment' },
+  anomaly: {
+    en: 'Navigational Status Anomaly',
+    id: 'Anomali Status Navigasi',
+  },
+  dark: { en: 'Dark Vessel', id: 'Kapal Gelap' },
+  geofence: { en: 'Zone Entry', id: 'Masuk Zona' },
+  fishing: { en: 'Illegal Fishing', id: 'Penangkapan Ikan Ilegal' },
+};
+
+/**
+ * Short label of an alert type in the given locale (badges, chips, toasts);
+ * unknown (future) types are shown by their id, like {@link alertTypeLabel}.
+ *
+ * @example alertTypeShortLabel('dark', 'id') // "Kapal Gelap"
+ */
+export function alertTypeShortLabel(
+  type: AlertType,
+  locale: Locale = 'en',
+): string {
+  return isKnownAlertType(type) ? ALERT_TYPE_SHORT_LABELS[type][locale] : type;
+}
+
+/**
  * Default severity of a registry alert type: the severity of a graded `level`
  * when given, else the type's default severity.
  *
@@ -315,3 +348,35 @@ export const ALERT_STATUS_LABELS: Readonly<Record<AlertStatus, LocalizedText>> =
     acknowledged: { en: 'Acknowledged', id: 'Diterima' },
     resolved: { en: 'Resolved', id: 'Selesai' },
   };
+
+/**
+ * Grammar of the localizable text key of an alert or a resolution
+ * (`<domain>.<detector>.<situation>`, e.g. `safety.ews.anchored_near_pipeline`):
+ * dotted lowercase segments, at least two. Detectors put it into the `data`
+ * of `alert.raised.v1` / `alert.resolved.v1` as `messageKey`, next to the
+ * English text.
+ */
+export const ALERT_MESSAGE_KEY_PATTERN = /^[a-z0-9_]+(?:\.[a-z0-9_]+)+$/;
+
+/** Longest accepted alert message key. */
+export const ALERT_MESSAGE_KEY_MAX_LENGTH = 128;
+
+/** Zod schema of an alert message key ({@link ALERT_MESSAGE_KEY_PATTERN}). */
+export const AlertMessageKeySchema = z
+  .string()
+  .max(ALERT_MESSAGE_KEY_MAX_LENGTH)
+  .regex(ALERT_MESSAGE_KEY_PATTERN)
+  .describe(
+    'Stable key of a localizable alert text (<domain>.<detector>.<situation>)',
+  );
+
+/** A value of an alert message: a flat string, finite number or boolean. */
+export type AlertMessageParam = string | number | boolean;
+
+/** Zod schema of the values of an alert message key (a flat object). */
+export const AlertMessageParamsSchema = z
+  .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+  .describe('Values of the message key (flat strings, numbers, booleans)');
+
+/** Values of an alert message key. */
+export type AlertMessageParams = z.infer<typeof AlertMessageParamsSchema>;

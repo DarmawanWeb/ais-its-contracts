@@ -10,6 +10,7 @@ import {
   DEV_INTERNAL_TOKEN,
   MIN_PRODUCTION_INTERNAL_TOKEN_LENGTH,
 } from './env-schema.js';
+import { resolveNatsCredentials } from './nats-credentials.js';
 
 /** The derived defaults applied on top of a parsed environment. */
 export type WithDerivedDefaults<T> = Omit<T, 'LOG_PRETTY'> & {
@@ -37,6 +38,22 @@ function checkProductionRules(env: BaseEnv, ctx: z.core.$RefinementCtx): void {
       code: 'custom',
       path: ['DATABASE_URL'],
       message: 'Required in production when DATABASE_SCHEMA is set',
+    });
+  }
+}
+
+/**
+ * NATS credential rules (every environment): one method at most, a user
+ * with its password, the same credentials in every URL, existing files
+ * (see {@link resolveNatsCredentials}). A production configuration without
+ * credentials is warned about at connect (`NatsClient`), not refused.
+ */
+function checkNatsCredentials(env: BaseEnv, ctx: z.core.$RefinementCtx): void {
+  for (const issue of resolveNatsCredentials(env).issues) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [issue.variable],
+      message: issue.message,
     });
   }
 }
@@ -91,6 +108,7 @@ export function defineConfig<const Shape extends CompatibleShape>(
     .extend(shape)
     .superRefine((env, ctx) => {
       checkProductionRules(env as typeof env & BaseEnv, ctx);
+      checkNatsCredentials(env as typeof env & BaseEnv, ctx);
     })
     .transform(applyDerivedDefaults);
 }

@@ -2,7 +2,7 @@
   "asyncapi": "3.0.0",
   "info": {
     "title": "AIS Maritime Intelligence Events",
-    "version": "0.4.0",
+    "version": "0.4.2",
     "description": "NATS JetStream contracts of AIS Maritime Intelligence v2 (spec section 7), generated from @darmawanweb/ais-its-contracts. Every message is a JSON event envelope; \"data\" follows the payload schema of its \"type\".",
     "license": { "name": "UNLICENSED" }
   },
@@ -3200,6 +3200,101 @@
                 "propertyNames": { "type": "string" },
                 "additionalProperties": {},
                 "description": "Detector specific details"
+              },
+              "messageKey": {
+                "description": "Localizable key of title/message (data.messageKey of the raise); null or absent: show the English text",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^[a-z0-9_]+(?:\\.[a-z0-9_]+)+$",
+                    "description": "Stable key of a localizable alert text (<domain>.<detector>.<situation>)"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "messageParams": {
+                "description": "Values of messageKey; null or absent together with it",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "propertyNames": { "type": "string" },
+                    "additionalProperties": {
+                      "type": ["string", "number", "boolean"]
+                    },
+                    "description": "Values of the message key (flat strings, numbers, booleans)"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "resolvedAt": {
+                "description": "When it was resolved: the action of the user or the end of the condition (resolvedAt of alert.resolved.v1); null while unresolved",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "description": "ISO-8601 UTC timestamp, e.g. 2026-11-20T08:30:00.000Z"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "resolvedBy": {
+                "description": "User who resolved it; null while unresolved and when its detector resolved it (resolutionEventId set)",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "UUID"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "resolutionEventId": {
+                "description": "Envelope id of the alert.resolved.v1 that resolved it; null when a user resolved it or it is unresolved",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "UUID"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "resolutionReason": {
+                "description": "Why the detector ended the condition (English reason of alert.resolved.v1); null otherwise",
+                "anyOf": [
+                  { "type": "string", "maxLength": 500 },
+                  { "type": "null" }
+                ]
+              },
+              "resolutionMessageKey": {
+                "description": "Localizable key of resolutionReason (data.messageKey of alert.resolved.v1); null otherwise",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^[a-z0-9_]+(?:\\.[a-z0-9_]+)+$",
+                    "description": "Stable key of a localizable alert text (<domain>.<detector>.<situation>)"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "resolutionMessageParams": {
+                "description": "Values of resolutionMessageKey; null together with it",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "propertyNames": { "type": "string" },
+                    "additionalProperties": {
+                      "type": ["string", "number", "boolean"]
+                    },
+                    "description": "Values of the message key (flat strings, numbers, booleans)"
+                  },
+                  { "type": "null" }
+                ]
               }
             },
             "required": [
@@ -3221,7 +3316,7 @@
               "occurrences",
               "data"
             ],
-            "description": "Alert (inbox view)"
+            "description": "Alert (inbox view). The message and resolution members are optional (contracts >= 0.4.2): producers on 0.4.1 do not send them, and clients then fetch GET /alerts/:id for the resolution details."
           }
         },
         "required": ["event", "rooms", "alert"],

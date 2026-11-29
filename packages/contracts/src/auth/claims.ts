@@ -31,7 +31,7 @@ export const AccessTokenClaimsSchema = z
     exp: z.int().positive().describe('Expires at, seconds since epoch'),
   })
   .refine((claims) => claims.exp > claims.iat, {
-    message: 'exp must be after iat',
+    error: 'exp must be after iat',
     path: ['exp'],
   })
   .describe('Access token claims');

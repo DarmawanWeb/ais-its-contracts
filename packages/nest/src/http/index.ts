@@ -35,6 +35,7 @@ export {
   type OpenApiOptions,
   OpenApiSecurityError,
   type OpenApiTag,
+  type OperationRequirementsResolver,
   platformAdminDescriptionOf,
   PROBLEM_DETAILS_SCHEMA_NAME,
   REFRESH_COOKIE_SECURITY_SCHEME,
@@ -42,6 +43,7 @@ export {
   setupSwagger,
   writeOpenApiDocument,
 } from './openapi.js';
+export type { RouteRequirements } from '../auth/route-requirements.js';
 export {
   API_KEY_SCOPES_EXTENSION,
   PLATFORM_ADMIN_DESCRIPTION,

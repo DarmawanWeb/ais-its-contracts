@@ -7,13 +7,62 @@ All notable changes to this repository are documented in this file. The format f
 
 ## [Unreleased]
 
-Kit and contracts follow-ups reported by the services during their 0.2.0 upgrades (K1–K9). The
-kit's changes (exclusive consumers that give their pin up when cut off from NATS or after a pause,
-bounded NATS drain, guard-accurate platform-admin OpenAPI sentence, transaction `onRetry`, audit
-labels, resolutions a crash would lose) are listed in
-[`packages/nest/CHANGELOG.md`](packages/nest/CHANGELOG.md) and the service steps in
-[`packages/nest/UPGRADING.md`](packages/nest/UPGRADING.md#upgrading-from-030-to-the-next-release).
-Everything is additive; no rollout order is required.
+## [0.4.2] - 2026-11-29
+
+`@darmawanweb/ais-its-contracts` 0.4.2 and `@darmawanweb/ais-its-nest` 0.3.2. Additive patch
+releases: the `^0.4.x` / `^0.3.x` ranges of the services accept them. The kit's change (NATS
+authentication: `NATS_USER`/`NATS_PASSWORD`, `NATS_TOKEN`, `NATS_CREDS_FILE`, `NATS_NKEY_SEED`,
+URL userinfo, `NATS_TLS_CA_FILE`, a production warning without credentials) is listed in
+[`packages/nest/CHANGELOG.md`](packages/nest/CHANGELOG.md#032---2026-11-29), the service steps in
+[`packages/nest/UPGRADING.md`](packages/nest/UPGRADING.md#031---032).
+
+### Added
+
+#### `@darmawanweb/ais-its-contracts`
+
+- **`RealtimeAlert` resolution and text members** (optional): `resolvedAt`, `resolvedBy`,
+  `resolutionEventId`, `resolutionReason`, `resolutionMessageKey`, `resolutionMessageParams`
+  (the resolution fields of the inbox `AlertDto`) and `messageKey` / `messageParams` (the
+  localizable text of the raise, so far only in `data`). A producer that fills them lets clients
+  render a resolution from `alert:updated` without `GET /alerts/:id`. Absent from producers on
+  0.4.1, and stripped by consumers on 0.4.1 (`RealtimeAlertSchema` and the fan-out schema parse
+  objects, unknown keys are dropped): clients keep the fetch as fallback.
+- `AlertMessageKeySchema` (`ALERT_MESSAGE_KEY_PATTERN` `<domain>.<detector>.<situation>`, at most
+  `ALERT_MESSAGE_KEY_MAX_LENGTH` = 128) and `AlertMessageParamsSchema` (flat strings, numbers,
+  booleans; `AlertMessageParams`), the shapes the detectors put into alert `data`.
+- **Short alert-type labels**: `ALERT_TYPE_SHORT_LABELS` / `alertTypeShortLabel(type, locale)`,
+  the detector names of the analytics pages for badges, chips and toasts (`fishing`
+  "Penangkapan Ikan Ilegal" / "Illegal Fishing", `dark` "Kapal Gelap" / "Dark Vessel", `anomaly`
+  "Anomali Status Navigasi" / "Navigational Status Anomaly", `transhipment` "Transhipment", `ews`
+  "EWS Pipa" / "Pipeline EWS", `collision` "Risiko Tubrukan" / "Collision Risk", `geofence`
+  "Masuk Zona" / "Zone Entry"); unknown types are shown by their id.
+
+### Changed
+
+- **Methodology catalog: user-facing method names.** Eight names carried implementation remarks
+  that the web app showed to users ("… di frontend", "(varian legacy)", "(legacy: …; v2: …)",
+  "khusus v2", "Frontend …", "v2 only"): `geo.fe_marker_clustering`, `ews.fe_buffer_polygons`,
+  `weather.kwon_form_coefficient`, `cii.attained_accumulation`,
+  `transhipment.fe_accuracy_display`, `dark.ais_gap`, `geo.geofence_enter` and
+  `fishing.loitering` now have plain names in `id` and `en`; the remarks moved to the start of
+  their `notes`. Ids, formulas and references are unchanged (`docs/references/methods.json`,
+  `docs/METHODOLOGY.md`).
+- zod issue options use `error` instead of the deprecated `message` (typescript-eslint 8.74
+  `no-deprecated`); messages are unchanged. typescript-eslint `^8.74.0` in this repository.
+
+## [0.4.1] - 2026-11-29
+
+`@darmawanweb/ais-its-contracts` 0.4.1 and `@darmawanweb/ais-its-nest` 0.3.1: the follow-ups the
+services reported during their 0.2.0 upgrades (K1–K9) and the fixes of their review. The kit's
+changes (exclusive consumers that give their pin up when cut off from NATS or after a pause,
+returned messages never delivered twice, bounded stop and NATS drain, guard-accurate
+platform-admin OpenAPI sentence, sanitized transaction `onRetry`, audit labels, resolutions a crash
+would lose) are listed in [`packages/nest/CHANGELOG.md`](packages/nest/CHANGELOG.md) and the
+service steps in [`packages/nest/UPGRADING.md`](packages/nest/UPGRADING.md#030---031).
+Everything is additive and ships as patch releases, so the `^0.4.0` / `^0.3.0` ranges of the
+services accept them. **The kit 0.3.1 needs contracts ≥ 0.4.1** (its `./audit` entry imports
+`AUDIT_LABEL_MAX_LENGTH`) and declares `^0.4.1`: update both packages together. No rollout order
+between services is required.
 
 ### Added
 
@@ -32,11 +81,19 @@ Everything is additive; no rollout order is required.
   `security.api_key_hashing` (owner `contracts`, `hashApiKey` now carries its `@method` tag) — and
   15 references (RFC 9106, RFC 9700, RFC 6238, RFC 4226, RFC 7519, RFC 8725, RFC 8037, RFC 7638,
   RFC 7517, RFC 5869, NIST SP 800-63B-4, NIST SP 800-38D, the OWASP Password Storage and
-  Authentication cheat sheets, OWASP CSV Injection), appended so citation numbers stay stable,
-  each checked on 2026-11-27 (identity and the cited content through search extracts; two marked
-  `partially_verified` where the content was seen only in secondary quotations). Design defaults
-  stay `needsCitation`; `security.password_policy` records its deviation from NIST SP 800-63B-4.
-  The catalog has 122 methods (117 implemented, 5 not implemented) and 164 references.
+  Authentication cheat sheets, OWASP CSV Injection), appended so citation numbers stay stable.
+  Each was checked on 2026-11-27 through search extracts (the publisher hosts rfc-editor.org,
+  datatracker.ietf.org and csrc.nist.gov could not be opened from the research session): identity
+  (title, authors or publisher, year, URL) for all of them, the cited content where an extract
+  showed it. Five are `partially_verified` because part of the cited content was seen only in
+  secondary quotations or drafts, not in the source text: RFC 9700 §4.14.2, RFC 6238 §5.2, RFC 4226
+  R6, RFC 8725 §3.1 and the OWASP Authentication cheat sheet section; the values resting on them
+  (`security.totp` window `w` = 1 and secret length 160 bit) stay `needsCitation`, as do the
+  design defaults. `security.password_policy` records its deviation from NIST SP 800-63B-4. The
+  catalog has 122 methods (117 implemented, 5 not implemented; 97 need a citation) and 164
+  references (100 verified, 5 partially verified, 41 corrected, 18 unverified).
+  `partially_verified` ("Terverifikasi sebagian") is now defined in `docs/references/README.md`
+  and `docs/METHODOLOGY.md` §1.3.
 
 ### Changed
 
@@ -45,6 +102,14 @@ Everything is additive; no rollout order is required.
   `validateFuelFormula` in `src/modules/common/validation.ts#IsFuelFormula`, emission parses and
   evaluates in `src/domain/fuel/first-formula.ts`) instead of the removed
   `src/domain/fuel-formula.ts#parseFuelFormula` and `src/domain/expression/evaluator.ts` (K8).
+- Contracts README _Versioning_: while the package is `0.x`, compatible (additive) changes ship as
+  patch releases so that `^0.x.y` ranges accept them; a new `0.x` minor is breaking.
+
+### Known issues
+
+- `pnpm references:verify` over the services reports 12 `missing_tag` problems until auth adds the
+  `@method` tags of its 12 `security` methods (listed in
+  [`packages/nest/UPGRADING.md`](packages/nest/UPGRADING.md#030---031), auth).
 
 ## [0.4.0] - 2026-11-22
 

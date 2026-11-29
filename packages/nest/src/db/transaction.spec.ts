@@ -2,6 +2,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors';
 import type { Pool, PoolClient } from 'pg';
 import { describe, expect, it } from 'vitest';
 
+import { SanitizedDatabaseError } from './errors.js';
 import { type TransactionRetry, withTransaction } from './transaction.js';
 
 /** A pool whose clients record their statements and releases. */
@@ -145,8 +146,8 @@ describe('withTransaction retries (CORE-2)', () => {
 describe('withTransaction onRetry (K7)', () => {
   const serializationFailure = (): Error =>
     new DrizzleQueryError(
-      'update vessels set …',
-      [],
+      'update vessels set name = $1',
+      ['MV Secret Name'],
       Object.assign(new Error('could not serialize access'), {
         code: '40001',
       }),
@@ -186,7 +187,13 @@ describe('withTransaction onRetry (K7)', () => {
       { retry: 1, most: 3, sqlState: '40P01', delayMs: 5 },
       { retry: 2, most: 3, sqlState: '40001', delayMs: 10 },
     ]);
-    expect(retries[1]?.error).toBeInstanceOf(DrizzleQueryError);
+    // Sanitized: safe to log, without the bound values drizzle's message holds.
+    const reported = retries[1]?.error;
+    expect(reported).toBeInstanceOf(SanitizedDatabaseError);
+    expect(reported).not.toBeInstanceOf(DrizzleQueryError);
+    expect(JSON.stringify(reported)).not.toContain('MV Secret Name');
+    expect((reported as Error).message).toBe('could not serialize access');
+    expect((reported as Error).stack ?? '').not.toContain('MV Secret Name');
     // Called after each ROLLBACK, before the next BEGIN.
     expect(statementsAtRetry).toEqual([2, 4]);
   });

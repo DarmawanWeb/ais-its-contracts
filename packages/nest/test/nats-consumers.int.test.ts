@@ -14,6 +14,10 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { nanos } from '@nats-io/transport-node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import {
+  resetShutdownDeadline,
+  startShutdownDeadline,
+} from '../src/common/shutdown-deadline.js';
 import { baseConfigSchema } from '../src/config/index.js';
 import { MetricsService } from '../src/metrics/index.js';
 import {
@@ -90,6 +94,10 @@ class NatsOnlyModule {}
   imports: [NatsModule.forRoot({ streams: ['FUEL'], requestTimeoutMs: 2000 })],
 })
 class LinkedNatsModule {}
+
+/** A connection through a `TcpLink` with the default API timeouts (10 s). */
+@Module({ imports: [NatsModule.forRoot({ streams: ['FUEL'] })] })
+class FrozenLinkNatsModule {}
 
 const LISTENER_MMSI = base + 8;
 const listenerConsumer = fuelConsumer('listener', LISTENER_MMSI);
@@ -683,6 +691,57 @@ describe('durable consumers', () => {
       await Promise.all(own.map((runner) => runner.stop(2000)));
       for (const runner of own) runners.splice(runners.indexOf(runner), 1);
       await linked.close();
+      await link.close();
+    }
+  }, 60_000);
+
+  it('stops within the shutdown budget after giving its pin up while the server does not answer (K3)', async () => {
+    const link = await startTcpLink(testInfra().natsUrl);
+    const linked = await buildTestApp(FrozenLinkNatsModule, {
+      config: createTestConfig(baseConfigSchema, {
+        SERVICE_NAME: 'nats-consumers-frozen',
+        NATS_URL: link.url,
+      }),
+    });
+    let closed = false;
+    try {
+      const mmsi = base + 11;
+      const deliveries: Delivery[] = [];
+      const a = await startRunner(
+        fuelConsumer('frozen-stop', mmsi),
+        deliveries,
+        {
+          label: 'a',
+          exclusive: { pinnedTtlMs: 3000 },
+          runtime: linked.get(NatsConsumerRuntime),
+        },
+      );
+      await publishReading(mmsi, 1);
+      await waitFor(() => deliveries.length === 1, { timeoutMs: 10_000 });
+      // Like a paused server container: nothing gets through, nothing closes.
+      link.hold();
+      await waitFor(() => a.state === 'standby', { timeoutMs: 5000 });
+      // After RESUBSCRIBE_DELAY_MS supervise() waits for JetStream API
+      // requests (10 s each) of the re-subscription.
+      await sleep(2500);
+      startShutdownDeadline(30_000);
+      const startedAt = performance.now();
+      await a.stop(25_000);
+      const stopped = performance.now() - startedAt;
+      await linked.close();
+      closed = true;
+      const total = performance.now() - startedAt;
+      // The release of the pin at stop is bounded (2 s), the re-subscription
+      // never delays the stop, and the connection drain is bounded (5 s).
+      expect(stopped).toBeLessThan(3000);
+      expect(total).toBeLessThan(9000);
+    } finally {
+      resetShutdownDeadline();
+      link.release();
+      const own = runners.filter((r) => r.name.includes('frozen-stop'));
+      await Promise.all(own.map((runner) => runner.stop(2000)));
+      for (const runner of own) runners.splice(runners.indexOf(runner), 1);
+      if (!closed) await linked.close();
       await link.close();
     }
   }, 60_000);

@@ -245,7 +245,7 @@ export const ReferenceSchema = z
     ),
     url: z
       .url()
-      .regex(/^https?:\/\//, { message: 'Expected an http(s) URL' })
+      .regex(/^https?:\/\//, { error: 'Expected an http(s) URL' })
       .nullable()
       .default(null)
       .describe('Where the source can be consulted'),

@@ -19,6 +19,7 @@ import { errorMessage, retryUntilDeadline } from '../common/retry.js';
 import { remainingShutdownMs } from '../common/shutdown-deadline.js';
 import { InjectConfig } from '../config/config.module.js';
 import type { BaseConfig } from '../config/env-schema.js';
+import { natsAuthMethodLabel, natsConnectionSettings } from './nats-auth.js';
 import {
   DEFAULT_CONNECTION_DRAIN_TIMEOUT_MS,
   DEFAULT_MIN_MAX_PAYLOAD_BYTES,
@@ -169,19 +170,18 @@ export class NatsClient implements OnModuleInit, OnApplicationShutdown {
   }
 
   private async open(): Promise<NatsHandles> {
-    const servers = [...this.config.NATS_URL];
-    const tls = servers.some((server) => server.startsWith('tls://'));
+    const settings = natsConnectionSettings(this.config);
+    if (settings.warning !== undefined) this.logger.warn(settings.warning);
     const connection = await retryUntilDeadline(
       () =>
         connect({
-          servers,
+          ...settings.options,
           name: `${this.config.SERVICE_NAME}@${process.pid}`,
           maxReconnectAttempts: -1,
           reconnectTimeWait: 2000,
           reconnectJitter: 1000,
           waitOnFirstConnect: false,
           timeout: 5000,
-          ...(tls ? { tls: {} } : {}),
         }),
       {
         deadlineMs: this.options.connectTimeoutMs ?? 30_000,
@@ -193,7 +193,9 @@ export class NatsClient implements OnModuleInit, OnApplicationShutdown {
       },
     );
     this.connected = true;
-    this.logger.log(`Connected to NATS ${connection.getServer()}`);
+    this.logger.log(
+      `Connected to NATS ${connection.getServer()} ${natsAuthMethodLabel(settings.method)}`,
+    );
     this.checkMaxPayload(connection);
     void this.watch(connection);
 

@@ -20,8 +20,11 @@ export type ConsumeOutcome =
   /**
    * Exclusive consumer: not dispatched because this instance was not the
    * confirmed active one for it (another instance took over, the pin was
-   * given up, or a pause left it unconfirmed); `nak` for redelivery, not a
-   * handler failure.
+   * given up, or a pause left it unconfirmed); `nak` for redelivery — or,
+   * when the server may already have redelivered it (its ack deadline
+   * passed during a pause, or the instance lost contact with the server),
+   * neither acknowledged nor nak'd, so the server's own redelivery is the
+   * only one. Not a handler failure.
    */
   | 'returned'
   /** Ordered consumer handler failure (no redelivery possible). */
@@ -34,8 +37,9 @@ export type ConsumeOutcome =
  * `aisits_events_consumed_total{stream,consumer,outcome}`,
  * `aisits_events_invalid_total{stream,consumer,reason}` and
  * `aisits_event_handler_duration_seconds{stream,consumer,outcome}`, plus
- * `aisits_events_consumer_recoveries_total{stream,consumer,outcome}` and
- * `aisits_events_consumer_activations_total{consumer}`.
+ * `aisits_events_consumer_recoveries_total{stream,consumer,outcome}`,
+ * `aisits_events_consumer_activations_total{consumer}` and
+ * `aisits_events_consumer_deactivations_total{consumer,reason}`.
  */
 @Injectable()
 export class NatsMetrics {
@@ -45,8 +49,19 @@ export class NatsMetrics {
   readonly handlerDuration: Histogram<'stream' | 'consumer' | 'outcome'>;
   /** Recoveries of missing streams/consumers by outcome (`recreated`, `checked`, `failed`). */
   readonly consumerRecoveries: Counter<'stream' | 'consumer' | 'outcome'>;
-  /** Times this instance became the active one of an exclusive consumer. */
+  /**
+   * Times this instance became the active one of an exclusive consumer
+   * (also when the server confirmed its pin again after a pause: see
+   * {@link consumerDeactivations} `reason="paused"`).
+   */
   readonly consumerActivations: Counter<'consumer'>;
+  /**
+   * Times this instance stopped being the active one of an exclusive
+   * consumer, by `reason` (`ExclusiveConsumerTransition`): `unpinned`
+   * (another instance took over), `contact_lost` (cut off from the NATS
+   * server), `paused` (the process did not run), `stopped` (graceful stop).
+   */
+  readonly consumerDeactivations: Counter<'consumer' | 'reason'>;
 
   constructor(
     @Optional() @Inject(MetricsService) metrics: MetricsService | null = null,
@@ -81,6 +96,11 @@ export class NatsMetrics {
       name: 'events_consumer_activations_total',
       help: 'Times this instance became the active (pinned) instance of an exclusive durable consumer.',
       labelNames: ['consumer'],
+    });
+    this.consumerDeactivations = registry.counter({
+      name: 'events_consumer_deactivations_total',
+      help: 'Times this instance stopped being the active instance of an exclusive durable consumer, by reason (unpinned, contact_lost, paused, stopped).',
+      labelNames: ['consumer', 'reason'],
     });
   }
 }

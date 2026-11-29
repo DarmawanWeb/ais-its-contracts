@@ -1,6 +1,6 @@
 {
   "name": "@darmawanweb/ais-its-nest",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "description": "NestJS 12 service kit of AIS Maritime Intelligence: configuration, logging, HTTP bootstrap and problem details, PostgreSQL + migrations, NATS JetStream publishing and consumers, Valkey, auth guards, audit, health, metrics, tracing, the Detector SDK and test helpers.",
   "keywords": [
     "ais",

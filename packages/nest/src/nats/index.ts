@@ -28,6 +28,13 @@ export {
   RETURNED_MESSAGE_DELAY_MS,
 } from './durable-consumer-runner.js';
 export {
+  natsAuthMethodLabel,
+  type NatsAuthOptions,
+  natsConnectionSettings,
+  type NatsConnectionSettings,
+  type ReadNatsFile,
+} from './nats-auth.js';
+export {
   DeadLetterError,
   EventSubjectMismatchError,
   EventTooLargeError,

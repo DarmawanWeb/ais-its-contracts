@@ -105,7 +105,7 @@ export interface ExclusiveConsumerOptions {
  * - `paused` — the process did not run for that long (`SIGSTOP`, a blocked
  *   event loop): it stops dispatching until the server confirms the pin.
  *
- * `contact_lost` and `paused` were added after kit 0.3.0 (see
+ * `contact_lost` and `paused` were added in kit 0.3.1 (see
  * `pinContactTimeoutMsFor`); hooks that compare `reason` with `'stopped'`
  * keep working.
  */

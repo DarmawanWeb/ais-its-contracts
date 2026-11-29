@@ -2425,9 +2425,9 @@ export const REFERENCES: readonly Reference[] = [
     url: 'https://www.rfc-editor.org/rfc/rfc6238',
     license: null,
     accessed: '2026-11-27',
-    verification: 'verified',
+    verification: 'partially_verified',
     notes:
-      'TOTP is HOTP (RFC 4226) with the counter T = floor((now - T0) / X); the time step X is a system parameter with the default X = 30 seconds, and prover and verifier must use the same X (R4). The recommendation to accept at most one time step of network delay (section 5.2) was seen in the final Internet-Draft (draft-mraihi-totp-timebased-08), not in the RFC text. Checked on 2026-11-27 through search extracts (the publisher hosts could not be opened from the research session); re-read the cited section verbatim before relying on its wording.',
+      'TOTP is HOTP (RFC 4226) with the counter T = floor((now - T0) / X); the time step X is a system parameter with the default X = 30 seconds, and prover and verifier must use the same X (R4). The recommendation to accept at most one time step of network delay (section 5.2) was seen in the final Internet-Draft (draft-mraihi-totp-timebased-08), not in the RFC text: partially verified, and the window w = 1 of security.totp needs a citation until section 5.2 is read in the RFC. Checked on 2026-11-27 through search extracts (the publisher hosts could not be opened from the research session); re-read the cited section verbatim before relying on its wording.',
   },
   {
     id: 'ietf-rfc-4226',
@@ -2440,9 +2440,9 @@ export const REFERENCES: readonly Reference[] = [
     url: 'https://www.rfc-editor.org/rfc/rfc4226',
     license: null,
     accessed: '2026-11-27',
-    verification: 'verified',
+    verification: 'partially_verified',
     notes:
-      'Section 4, requirement R6: the shared secret is at least 128 bits long and 160 bits are recommended; HOTP values have at least 6 digits (erratum 5792 discusses the upper range). R6 was seen in an implementation quoting it and in the first draft (draft-mraihi-oath-hmac-otp-00), the 6-digit minimum in extracts of the RFC. Checked on 2026-11-27 through search extracts (the publisher hosts could not be opened from the research session); re-read the cited section verbatim before relying on its wording.',
+      'Section 4, requirement R6: the shared secret is at least 128 bits long and 160 bits are recommended; HOTP values have at least 6 digits (erratum 5792 discusses the upper range). R6 was seen in an implementation quoting it and in the first draft (draft-mraihi-oath-hmac-otp-00), the 6-digit minimum in extracts of the RFC: partially verified, and the 160-bit secret length of security.totp needs a citation until R6 is read in the RFC. Checked on 2026-11-27 through search extracts (the publisher hosts could not be opened from the research session); re-read the cited section verbatim before relying on its wording.',
   },
   {
     id: 'ietf-rfc-7519',
@@ -2469,9 +2469,9 @@ export const REFERENCES: readonly Reference[] = [
     url: 'https://www.rfc-editor.org/rfc/rfc8725',
     license: null,
     accessed: '2026-11-27',
-    verification: 'verified',
+    verification: 'partially_verified',
     notes:
-      'Section 3.1 "Perform Algorithm Verification" (first best practice): verifiers accept only the algorithms they expect; the kit pins EdDSA and selects the key by kid. A successor (draft-ietf-oauth-rfc8725bis) was in progress in 2026. Only the section title of 3.1 was seen, not its text. Checked on 2026-11-27 through search extracts (the publisher hosts could not be opened from the research session); re-read the cited section verbatim before relying on its wording.',
+      'Section 3.1 "Perform Algorithm Verification" (first best practice): verifiers accept only the algorithms they expect; the kit pins EdDSA and selects the key by kid. A successor (draft-ietf-oauth-rfc8725bis) was in progress in 2026. Only the section title of 3.1 was seen, not its text: partially verified. Checked on 2026-11-27 through search extracts (the publisher hosts could not be opened from the research session); re-read the cited section verbatim before relying on its wording.',
   },
   {
     id: 'ietf-rfc-8037',

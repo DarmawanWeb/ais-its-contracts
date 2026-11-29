@@ -60,7 +60,7 @@ function labelsOf(labels: AuditLabels | undefined): AuditLabels | undefined {
     if (value === undefined) continue;
     sent[name] = value === null ? null : cutLabel(value);
   }
-  return Object.keys(sent).length === 0 ? undefined : (sent as AuditLabels);
+  return Object.keys(sent).length === 0 ? undefined : sent;
 }
 
 /** The request facts recorded with an entry (a `FastifyRequest` fits). */
