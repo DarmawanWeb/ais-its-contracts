@@ -216,6 +216,25 @@ describe('shipped catalog lookups', () => {
     }
   });
 
+  it('names every method for users: implementation remarks belong in notes', () => {
+    // Method names are shown in the web app (methodology pages, alert
+    // details); "frontend", "legacy", "v2 only" and the like are notes.
+    const internal =
+      /\b(frontend|front-end|backend|legacy|v2|MVP)\b|\bkhusus\b|\bvarian\b/i;
+    for (const method of METHODS) {
+      for (const locale of ['id', 'en'] as const) {
+        expect(method.name[locale], `${method.id} (${locale})`).not.toMatch(
+          internal,
+        );
+      }
+    }
+    expect(getMethod('dark.ais_gap')?.name).toEqual({
+      id: 'Kapal gelap (celah AIS)',
+      en: 'Dark vessel (AIS gap)',
+    });
+    expect(getMethod('dark.ais_gap')?.notes?.en).toMatch(/^v2 only/);
+  });
+
   it('answers from REFERENCES and METHODS', () => {
     expect(Array.isArray(REFERENCES)).toBe(true);
     expect(Array.isArray(METHODS)).toBe(true);

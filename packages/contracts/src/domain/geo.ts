@@ -52,11 +52,11 @@ export type BBox = readonly [
 export const BBoxSchema = z
   .tuple([LongitudeSchema, LatitudeSchema, LongitudeSchema, LatitudeSchema])
   .refine(([minLon, , maxLon]) => minLon <= maxLon, {
-    message:
+    error:
       'minLon must be <= maxLon (antimeridian-crossing boxes are not supported)',
   })
   .refine(([, minLat, , maxLat]) => minLat <= maxLat, {
-    message: 'minLat must be <= maxLat',
+    error: 'minLat must be <= maxLat',
   })
   .describe('Bounding box [minLon, minLat, maxLon, maxLat] in WGS84 degrees');
 

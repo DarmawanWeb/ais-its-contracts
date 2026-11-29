@@ -508,6 +508,12 @@ the result is deep-frozen. `AppConfig<typeof schema>` is its type.
 | `SHUTDOWN_TIMEOUT_MS`                                 | `30000`                                                                         | graceful shutdown deadline                          |
 | `TRUSTED_PROXIES`                                     | `loopback,linklocal,uniquelocal`                                                | production: the gateway's address or CIDR only      |
 | `NATS_DURABLE_PREFIX`                                 | empty                                                                           | prefix of every durable name (shared test servers)  |
+| `NATS_USER` / `NATS_PASSWORD`                         | unset                                                                           | NATS user of the service (secret)                   |
+| `NATS_TOKEN`                                          | unset                                                                           | token authentication (secret)                       |
+| `NATS_CREDS_FILE`                                     | unset                                                                           | decentralized JWT `.creds` file, read per connect   |
+| `NATS_NKEY_SEED`                                      | unset                                                                           | user nkey seed `SU…` (secret)                       |
+| `NATS_TLS_CA_FILE`                                    | unset                                                                           | CA bundle of the server certificate; requires TLS   |
+| `NATS_ALLOW_ANONYMOUS`                                | `false`                                                                         | production without credentials, no warning          |
 
 Helpers for service variables: `envInteger(min, max?)`, `envBoolean()` (`true/false/1/0/yes/no/on/off`),
 `envList()`, `envUrl(protocols)`. Inject the configuration with `@InjectConfig()`
@@ -847,6 +853,17 @@ async onPosition(event: ConsumerEnvelope<'emission-positions'>, context: EventCo
   `pinned_client`, default TTL 30 s) delivers to one replica; the others stand by and take over
   when it stops pulling — see [Exclusive consumers](#exclusive-consumers-hot-standby).
 - `NATS_DURABLE_PREFIX` prefixes every durable name (test suites sharing one server).
+- **Authentication (kit ≥ 0.3.2).** One of `NATS_USER` + `NATS_PASSWORD`, `NATS_TOKEN`,
+  `NATS_CREDS_FILE` (decentralized JWT; the file is read on every connect, so a rotated file is
+  picked up) or `NATS_NKEY_SEED`; `user:password@` or `token@` in the `NATS_URL` entries works too
+  (nats.js ignores userinfo, the kit strips it and passes it as credentials, the same in every
+  URL). Two methods, a user without password or a missing file fail the configuration. `tls://`
+  URLs require TLS; `NATS_TLS_CA_FILE` names the CA that signs the server certificate (and
+  requires TLS for every URL). The startup line names the method (`Connected to NATS nats:4222
+as a user (password)`); in production a connection without credentials logs a warning unless
+  `NATS_ALLOW_ANONYMOUS=true` (a bus protected otherwise, e.g. by a network policy) — the next
+  minor release will refuse to start instead. `resolveNatsCredentials` (`.`) and
+  `natsConnectionSettings` (`./nats`) expose the rules to tools.
 - Shutdown stops pulling, waits for in-flight handlers up to `drainTimeoutMs` (then aborts
   `context.signal`) and naks what was not started. Handlers must be idempotent (redeliveries
   happen; see `withIdempotency`).

@@ -46,7 +46,7 @@ export const GeoJsonLinearRingSchema = z
         : samePosition(first, last);
     },
     {
-      message: 'A linear ring must be closed (first position = last position)',
+      error: 'A linear ring must be closed (first position = last position)',
     },
   )
   .describe('Closed linear ring (at least 4 positions, first = last)');

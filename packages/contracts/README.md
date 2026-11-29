@@ -149,6 +149,7 @@ any lowercase token, so an older consumer keeps working when a newer detector ra
 import {
   ALERT_TYPES,
   alertTypeLabel,
+  alertTypeShortLabel,
   collisionRiskAlertSeverity,
   defaultAlertSeverity,
   ewsAlertSeverity,
@@ -160,6 +161,7 @@ defaultAlertSeverity('collision', 'high'); // "critical" (medium → "warning", 
 ewsAlertSeverity(0); // "critical": EWS danger
 collisionRiskAlertSeverity('medium'); // "warning"
 alertTypeLabel(alert.type, 'id'); // "Risiko tubrukan"; unknown types are shown by their id
+alertTypeShortLabel('dark', 'id'); // "Kapal Gelap": badges and toasts (since 0.4.2)
 if (!isKnownAlertType(alert.type)) renderGeneric(alert); // a type from a newer detector
 ```
 
@@ -315,6 +317,13 @@ core subscription `notification-realtime-fanout` with `delivery: 'fanout'`: ever
 receives every message, no queue group) and each instance emits it to its own sockets. The payload
 is `RealtimeAlertFanoutSchema`: `event` (`'alert:raised'` or `'alert:updated'`), `rooms` (1 to 16 room names) and `alert` (a `RealtimeAlert`); `CORE_SUBSCRIPTION_PAYLOADS[name]` maps every core subscription to its
 payload schema, which the kit validates before calling the handler.
+
+**Resolution details in `alert:updated` (since 0.4.2).** `RealtimeAlert` has the optional members
+`messageKey` / `messageParams` (localizable text of the raise, `AlertMessageKeySchema` /
+`AlertMessageParamsSchema`) and `resolvedAt`, `resolvedBy`, `resolutionEventId`,
+`resolutionReason`, `resolutionMessageKey`, `resolutionMessageParams` (as in the inbox `AlertDto`).
+A producer that fills them saves clients the `GET /alerts/:id` after a resolution; when they are
+absent (a producer on 0.4.1), clients fetch the alert as before.
 
 ```ts
 import {

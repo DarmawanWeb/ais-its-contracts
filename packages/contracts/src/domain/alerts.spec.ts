@@ -10,7 +10,9 @@ import {
   alertDomainLabel,
   type AlertType,
   AlertTypeSchema,
+  ALERT_TYPE_SHORT_LABELS,
   alertTypeLabel,
+  alertTypeShortLabel,
   alertTypesOfDomain,
   defaultAlertSeverity,
   getAlertType,
@@ -118,7 +120,34 @@ describe('forward-compatible alert types', () => {
     expect(getAlertType('__proto__')).toBeUndefined();
   });
 
+  it('has a short label in every locale for every registry type', () => {
+    expect(Object.keys(ALERT_TYPE_SHORT_LABELS).sort()).toEqual(
+      [...KNOWN_ALERT_TYPES].sort(),
+    );
+    for (const type of KNOWN_ALERT_TYPES) {
+      for (const locale of LOCALES) {
+        const short = alertTypeShortLabel(type, locale);
+        expect(short.length).toBeGreaterThan(0);
+        expect(short.length).toBeLessThanOrEqual(
+          Math.max(alertTypeLabel(type, locale).length, 28),
+        );
+      }
+    }
+    expect(alertTypeShortLabel('fishing', 'id')).toBe(
+      'Penangkapan Ikan Ilegal',
+    );
+    expect(alertTypeShortLabel('dark', 'id')).toBe('Kapal Gelap');
+    expect(alertTypeShortLabel('anomaly', 'id')).toBe(
+      'Anomali Status Navigasi',
+    );
+    expect(alertTypeShortLabel('transhipment')).toBe('Transhipment');
+    expect(alertTypeShortLabel('dark')).toBe('Dark Vessel');
+  });
+
   it('labels unknown types by their id', () => {
+    expect(alertTypeShortLabel('anchor_dragging', 'id')).toBe(
+      'anchor_dragging',
+    );
     expect(alertTypeLabel('anchor_dragging')).toBe('anchor_dragging');
     expect(alertTypeLabel('anchor_dragging', 'id')).toBe('anchor_dragging');
   });

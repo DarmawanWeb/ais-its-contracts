@@ -6,6 +6,41 @@ All notable changes to this package are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-11-29
+
+NATS authentication. Backward compatible: without the new variables a service connects as before.
+Released together with `@darmawanweb/ais-its-contracts` 0.4.2 and declares `^0.4.2`: update both
+packages together.
+
+### Added
+
+- **NATS credentials.** The kit's NATS client could not authenticate: `connect()` received only
+  the servers, and nats.js ignores `user:password@` in a server URL, so every service needed an
+  unauthenticated bus — contrary to the accounts of `infra/nats/nats.conf` (production). New
+  optional base variables: `NATS_USER` + `NATS_PASSWORD`, `NATS_TOKEN`, `NATS_CREDS_FILE`
+  (decentralized JWT `.creds`, read on every connect so a rotation is picked up) and
+  `NATS_NKEY_SEED` (user seed `SU…`, `NKEY_USER_SEED_PATTERN`), at most one of them; userinfo of
+  the `NATS_URL` entries (`nats://fleet:secret@nats:4222`, `tls://token@nats:4222`) is accepted
+  instead, stripped from the servers and passed as `user`/`pass` or `token` (it must be the same
+  in every URL). `NATS_TLS_CA_FILE` names the CA bundle of the server certificate (`tls.caFile`,
+  requires TLS). Configuration errors (two methods, a user without password or the reverse,
+  different URL credentials, a missing file, a malformed seed) fail `loadConfig` without printing
+  values. `resolveNatsCredentials` / `NatsCredentials` / `NatsAuthMethod` (`.`) and
+  `natsConnectionSettings` / `natsAuthMethodLabel` (`./nats`) expose the rules.
+- `NATS_ALLOW_ANONYMOUS` (default `false`) and `NATS_ANONYMOUS_PRODUCTION_WARNING`: with
+  `NODE_ENV=production` and no credentials the client logs that warning at connect (anyone on the
+  bus can read tenant data such as `notify.email.v1` reset links and forge events). The next
+  minor release refuses to start in that case; set credentials, or `NATS_ALLOW_ANONYMOUS=true`
+  for a bus that is protected otherwise.
+
+### Changed
+
+- The startup line names the authentication method: `Connected to NATS <server> as a user
+(password)` (`without credentials`, `with a token`, `with a credentials file (JWT)`,
+  `with an nkey`).
+- zod issue options use `error` instead of the deprecated `message` (typescript-eslint 8.74
+  `no-deprecated`); messages are unchanged.
+
 ## [0.3.1] - 2026-11-29
 
 Follow-ups reported by the services during their 0.2.0 upgrades (K1–K7 of the kit patch) and the

@@ -287,8 +287,8 @@ export const METHODS: readonly Method[] = [
     id: 'geo.fe_marker_clustering',
     domain: 'geo',
     name: {
-      id: 'Clustering penanda dan filter posisi basi di frontend',
-      en: 'Frontend marker clustering and staleness filter',
+      id: 'Pengelompokan penanda kapal dan penyaringan posisi basi di peta',
+      en: 'Vessel marker clustering and stale-position filtering on the map',
     },
     summary: {
       id: 'Khusus tampilan: kapal dengan posisi terakhir lebih tua dari 12 jam disembunyikan, dan posisi yang lebih dekat dari jarak yang bergantung pada zoom digabung dengan pendekatan bumi datar tanpa cos(lintang); pusat cluster = rata-rata lintang/bujur.',
@@ -353,8 +353,8 @@ export const METHODS: readonly Method[] = [
     status: 'not_implemented',
     needsCitation: false,
     notes: {
-      id: 'Heuristik tampilan MVP, bukan metode analitik; tidak perlu sitasi selain label "khusus tampilan" (111 km kira-kira panjang satu derajat lintang; 60 nm x 1852 m = 111,12 km). v2 memakai clustering bawaan MapLibre.',
-      en: 'MVP display heuristic, not an analytical method; no citation needed beyond the display-only label (111 km is roughly one degree of latitude; 60 nm x 1852 m = 111.12 km). v2 uses MapLibre clustering instead.',
+      id: 'Dihitung di frontend MVP (bukan di layanan). Heuristik tampilan MVP, bukan metode analitik; tidak perlu sitasi selain label "khusus tampilan" (111 km kira-kira panjang satu derajat lintang; 60 nm x 1852 m = 111,12 km). v2 memakai clustering bawaan MapLibre.',
+      en: 'Computed in the MVP frontend (not in a service). MVP display heuristic, not an analytical method; no citation needed beyond the display-only label (111 km is roughly one degree of latitude; 60 nm x 1852 m = 111.12 km). v2 uses MapLibre clustering instead.',
     },
   },
   {
@@ -738,8 +738,8 @@ export const METHODS: readonly Method[] = [
     id: 'ews.fe_buffer_polygons',
     domain: 'safety',
     name: {
-      id: 'Gambar buffer pipa 500 m / 1 750 m di frontend',
-      en: 'Frontend 500 m / 1,750 m pipeline buffer drawing',
+      id: 'Penggambaran buffer pipa 500 m / 1 750 m di peta',
+      en: 'Map drawing of the 500 m / 1,750 m pipeline buffers',
     },
     summary: {
       id: 'Khusus tampilan: titik pipe.json (31 titik) diurutkan menurut KP, bearing awal tiap segmen dihitung, lalu setiap verteks digeser tegak lurus (+/-90 derajat) sejauh D dengan rumus titik tujuan sferis (R = 6 378 137 m); poligon = offset kiri + offset kanan terbalik.',
@@ -798,8 +798,8 @@ export const METHODS: readonly Method[] = [
     status: 'not_implemented',
     needsCitation: false,
     notes: {
-      id: 'Diganti di v2: peta menggambar zona pipa dari layanan geo (buffer PostGIS sejati), sehingga geometri yang ditampilkan sama dengan yang dievaluasi. Di legacy keduanya berbeda: tampilan 31 titik (KP 26,7-52,51, terurut) vs evaluasi 61 titik (KP 26,7-59,85, urutan file); offset verteks juga tanpa sambungan/tutup (celah di tikungan dan ujung).',
-      en: 'Replaced in v2: the map draws pipeline zones from the geo service (a true PostGIS buffer), so the displayed geometry equals the evaluated one. In legacy they differ: 31 displayed points (KP 26.7-52.51, sorted) vs 61 evaluated points (KP 26.7-59.85, file order); vertex offsets also have no joins or caps (gaps at bends and ends).',
+      id: 'Dihitung di frontend MVP. Diganti di v2: peta menggambar zona pipa dari layanan geo (buffer PostGIS sejati), sehingga geometri yang ditampilkan sama dengan yang dievaluasi. Di legacy keduanya berbeda: tampilan 31 titik (KP 26,7-52,51, terurut) vs evaluasi 61 titik (KP 26,7-59,85, urutan file); offset verteks juga tanpa sambungan/tutup (celah di tikungan dan ujung).',
+      en: 'Computed in the MVP frontend. Replaced in v2: the map draws pipeline zones from the geo service (a true PostGIS buffer), so the displayed geometry equals the evaluated one. In legacy they differ: 31 displayed points (KP 26.7-52.51, sorted) vs 61 evaluated points (KP 26.7-59.85, file order); vertex offsets also have no joins or caps (gaps at bends and ends).',
     },
   },
   {
@@ -2793,8 +2793,8 @@ export const METHODS: readonly Method[] = [
     id: 'weather.kwon_form_coefficient',
     domain: 'emission',
     name: {
-      id: 'Koefisien bentuk kapal Kwon C_Form (varian legacy)',
-      en: 'Kwon ship form coefficient C_Form (legacy variant)',
+      id: 'Koefisien bentuk kapal Kwon (C_Form)',
+      en: 'Kwon ship form coefficient (C_Form)',
     },
     summary: {
       id: 'Koefisien bentuk; kode membagi KEDUA suku dengan 2,2 Delta^(2/3) dengan Delta sebagai massa displasemen dalam ton.',
@@ -2861,8 +2861,8 @@ export const METHODS: readonly Method[] = [
     status: 'implemented',
     needsCitation: true,
     notes: {
-      id: 'Bentuk legacy (kedua suku dibagi, 2,2, massa alih-alih volume) tidak cocok dengan varian terbitan mana pun; kemungkinan salah transkripsi (2,2 vs 22,0): perlu konfirmasi dari tesis. Replika kapal contoh, angin haluan 12 kn: dV = 18,8 % (BN 4), 80,2 % (BN 5), > 100 % untuk BN >= 6 sehingga V_new negatif dan bahan bakar/CII NaN; bahkan bentuk pembagi 2,7 melampaui 100 % pada BN 6 untuk kapal 3000 m3: v2 harus menetapkan batas validitas. Varian mana untuk jenis kapal apa perlu ditentukan.',
-      en: 'The legacy form (both terms divided, 2.2, mass instead of volume) matches no published variant; probably a transcription error (2.2 vs 22.0): needs confirmation from the thesis. Sample-ship replica, head wind at 12 kn: dV = 18.8 % (BN 4), 80.2 % (BN 5), > 100 % for BN >= 6, giving negative V_new and NaN fuel/CII; even the 2.7-divisor form exceeds 100 % at BN 6 for a 3,000 m3 ship: v2 must define validity limits. Which variant applies to which ship type is open.',
+      id: 'Varian legacy (dipertahankan di v2 demi paritas). Bentuk legacy (kedua suku dibagi, 2,2, massa alih-alih volume) tidak cocok dengan varian terbitan mana pun; kemungkinan salah transkripsi (2,2 vs 22,0): perlu konfirmasi dari tesis. Replika kapal contoh, angin haluan 12 kn: dV = 18,8 % (BN 4), 80,2 % (BN 5), > 100 % untuk BN >= 6 sehingga V_new negatif dan bahan bakar/CII NaN; bahkan bentuk pembagi 2,7 melampaui 100 % pada BN 6 untuk kapal 3000 m3: v2 harus menetapkan batas validitas. Varian mana untuk jenis kapal apa perlu ditentukan.',
+      en: 'Legacy variant (kept in v2 for parity). The legacy form (both terms divided, 2.2, mass instead of volume) matches no published variant; probably a transcription error (2.2 vs 22.0): needs confirmation from the thesis. Sample-ship replica, head wind at 12 kn: dV = 18.8 % (BN 4), 80.2 % (BN 5), > 100 % for BN >= 6, giving negative V_new and NaN fuel/CII; even the 2.7-divisor form exceeds 100 % at BN 6 for a 3,000 m3 ship: v2 must define validity limits. Which variant applies to which ship type is open.',
     },
   },
   {
@@ -3184,8 +3184,8 @@ export const METHODS: readonly Method[] = [
     id: 'cii.attained_accumulation',
     domain: 'emission',
     name: {
-      id: 'CII attained (legacy: akumulasi berjalan; v2: per tahun kalender)',
-      en: 'Attained CII (legacy: running accumulation; v2: per calendar year)',
+      id: 'CII attained per tahun kalender',
+      en: 'Attained CII per calendar year',
     },
     summary: {
       id: 'Legacy menambahkan jarak dan bahan bakar segmen ke entri CII harian terakhir (total seumur hidup, tanpa reset tahunan) lalu menghitung CII attained. v2 menjumlahkan segmen per tahun kalender sesuai G1.',
@@ -3247,8 +3247,8 @@ export const METHODS: readonly Method[] = [
     status: 'implemented',
     needsCitation: false,
     notes: {
-      id: 'CII attained tahunan operasional G1 (MEPC.352(78) sebagaimana diubah MEPC.412(84)): M/W dengan kapasitas DWT atau GT menurut jenis kapal. Akumulasi seumur hidup legacy tidak punya dasar regulasi; v2 menghitung per tahun kalender dari segmen (segments -> cii_daily -> cii_annual; spesifikasi 15.3). Faktor koreksi G5 tidak diterapkan. Kartu frontend legacy memberi label jarak "m" padahal nm. Segmen dengan metode berbeda tercatat di kolom method.',
-      en: "G1 attained annual operational CII (MEPC.352(78) as amended by MEPC.412(84)): M/W with DWT or GT capacity by ship type. The legacy lifetime accumulation has no regulatory basis; v2 computes per calendar year from segments (segments -> cii_daily -> cii_annual; spec 15.3). G5 corrections are not applied. The legacy frontend card labels the distance 'm' although it is nm. Segments of different methods are recorded in the method column.",
+      id: 'Legacy: akumulasi berjalan; v2: per tahun kalender. CII attained tahunan operasional G1 (MEPC.352(78) sebagaimana diubah MEPC.412(84)): M/W dengan kapasitas DWT atau GT menurut jenis kapal. Akumulasi seumur hidup legacy tidak punya dasar regulasi; v2 menghitung per tahun kalender dari segmen (segments -> cii_daily -> cii_annual; spesifikasi 15.3). Faktor koreksi G5 tidak diterapkan. Kartu frontend legacy memberi label jarak "m" padahal nm. Segmen dengan metode berbeda tercatat di kolom method.',
+      en: "Legacy: running accumulation; v2: per calendar year. G1 attained annual operational CII (MEPC.352(78) as amended by MEPC.412(84)): M/W with DWT or GT capacity by ship type. The legacy lifetime accumulation has no regulatory basis; v2 computes per calendar year from segments (segments -> cii_daily -> cii_annual; spec 15.3). G5 corrections are not applied. The legacy frontend card labels the distance 'm' although it is nm. Segments of different methods are recorded in the method column.",
     },
   },
   {
@@ -5054,8 +5054,8 @@ export const METHODS: readonly Method[] = [
     id: 'transhipment.fe_accuracy_display',
     domain: 'surveillance',
     name: {
-      id: 'Akurasi deteksi yang ditampilkan frontend (x 0,95)',
-      en: 'Frontend displayed detection accuracy (x 0.95)',
+      id: 'Akurasi deteksi transhipment yang ditampilkan (x 0,95)',
+      en: 'Displayed transhipment detection accuracy (x 0.95)',
     },
     summary: {
       id: 'Menampilkan akurasi dikali 0,95 dengan pita warna; tampilan rute meminta +/- 6 jam di sekitar jendela deteksi (+/- 30 menit bila tidak ada).',
@@ -5092,8 +5092,8 @@ export const METHODS: readonly Method[] = [
     status: 'not_implemented',
     needsCitation: true,
     notes: {
-      id: 'Aturan tampilan MVP tanpa sumber (membatasi nilai tampil pada 95 %). Tidak ditetapkan untuk v2; rekomendasi: tampilkan skor tersimpan beserta definisinya, tanpa penskalaan yang tidak terdokumentasi.',
-      en: 'MVP presentation rule without source (caps the displayed value at 95 %). Not specified for v2; recommendation: show the stored score with its definition instead of an undocumented scaling.',
+      id: 'Ditampilkan oleh frontend MVP. Aturan tampilan MVP tanpa sumber (membatasi nilai tampil pada 95 %). Tidak ditetapkan untuk v2; rekomendasi: tampilkan skor tersimpan beserta definisinya, tanpa penskalaan yang tidak terdokumentasi.',
+      en: 'Shown by the MVP frontend. MVP presentation rule without source (caps the displayed value at 95 %). Not specified for v2; recommendation: show the stored score with its definition instead of an undocumented scaling.',
     },
   },
   {
@@ -5159,10 +5159,7 @@ export const METHODS: readonly Method[] = [
   {
     id: 'dark.ais_gap',
     domain: 'surveillance',
-    name: {
-      id: 'Kapal gelap / celah AIS (khusus v2)',
-      en: 'Dark vessel / AIS gap (v2 only)',
-    },
+    name: { id: 'Kapal gelap (celah AIS)', en: 'Dark vessel (AIS gap)' },
     summary: {
       id: 'Aturan v2: posisi terakhir lebih tua dari 30 menit sementara SOG terakhir > 1 kn dan > 5 km dari zona pelabuhan/labuh; selesai ketika kapal muncul kembali.',
       en: 'v2 rule: last fix older than 30 min while the last SOG > 1 kn and > 5 km from any port/anchorage zone; resolved when the vessel reappears.',
@@ -5236,16 +5233,16 @@ export const METHODS: readonly Method[] = [
     status: 'implemented',
     needsCitation: true,
     notes: {
-      id: 'Pilihan desain v2, bukan dari tesis. Literatur penonaktifan AIS memakai celah >= 12 jam yang dimulai > 50 nm dari pantai di area dengan penerimaan baik (Welch et al. 2022; GFW): 30 menit jauh lebih pendek dan perlu justifikasi serta kalibrasi terhadap cakupan penerima AIS di Indonesia (belum ada data). Mematikan AIS bisa sah (A.1106(29)); kapal kecil di luar kewajiban SOLAS; kewajiban nasional PM 7/2019 diganti PM 18/2022.',
-      en: 'v2 design choice, not from the thesis. AIS-disabling literature uses gaps >= 12 h starting > 50 nm from shore in areas of good reception (Welch et al. 2022; GFW): 30 min is far shorter and needs justification and calibration against Indonesian AIS receiver coverage (no data yet). Switching AIS off can be legitimate (A.1106(29)); small craft are outside the SOLAS carriage rule; the national obligation PM 7/2019 was replaced by PM 18/2022.',
+      id: 'Khusus v2 (tidak ada di MVP). Pilihan desain v2, bukan dari tesis. Literatur penonaktifan AIS memakai celah >= 12 jam yang dimulai > 50 nm dari pantai di area dengan penerimaan baik (Welch et al. 2022; GFW): 30 menit jauh lebih pendek dan perlu justifikasi serta kalibrasi terhadap cakupan penerima AIS di Indonesia (belum ada data). Mematikan AIS bisa sah (A.1106(29)); kapal kecil di luar kewajiban SOLAS; kewajiban nasional PM 7/2019 diganti PM 18/2022.',
+      en: 'v2 only (not in the MVP). v2 design choice, not from the thesis. AIS-disabling literature uses gaps >= 12 h starting > 50 nm from shore in areas of good reception (Welch et al. 2022; GFW): 30 min is far shorter and needs justification and calibration against Indonesian AIS receiver coverage (no data yet). Switching AIS off can be legitimate (A.1106(29)); small craft are outside the SOLAS carriage rule; the national obligation PM 7/2019 was replaced by PM 18/2022.',
     },
   },
   {
     id: 'geo.geofence_enter',
     domain: 'surveillance',
     name: {
-      id: 'Deteksi masuk zona (geofence), khusus v2',
-      en: 'Zone entry (geofence) detection, v2 only',
+      id: 'Deteksi masuk zona (geofence)',
+      en: 'Zone entry (geofence) detection',
     },
     summary: {
       id: 'Aturan v2 (tidak ada di MVP): event ketika kapal memasuki zona jenis restricted / mpa / custom dengan alertOnEnter.',
@@ -5281,16 +5278,16 @@ export const METHODS: readonly Method[] = [
     status: 'implemented',
     needsCitation: false,
     notes: {
-      id: 'Pilihan desain v2 (geofencing titik-dalam-poligon standar dengan ZoneIndex SDK dan zona dari layanan geo), bukan dari tesis. Terbuka: histeresis/debounce untuk kapal tepat di batas zona.',
-      en: 'v2 design choice (standard point-in-polygon geofencing with the SDK ZoneIndex and zones from the geo service), not from the thesis. Open: hysteresis/debounce for vessels on the boundary.',
+      id: 'Khusus v2 (tidak ada di MVP). Pilihan desain v2 (geofencing titik-dalam-poligon standar dengan ZoneIndex SDK dan zona dari layanan geo), bukan dari tesis. Terbuka: histeresis/debounce untuk kapal tepat di batas zona.',
+      en: 'v2 only (not in the MVP). v2 design choice (standard point-in-polygon geofencing with the SDK ZoneIndex and zones from the geo service), not from the thesis. Open: hysteresis/debounce for vessels on the boundary.',
     },
   },
   {
     id: 'fishing.loitering',
     domain: 'surveillance',
     name: {
-      id: 'Pola loitering penangkapan ikan, khusus v2',
-      en: 'Fishing loitering pattern, v2 only',
+      id: 'Pola loitering penangkapan ikan',
+      en: 'Fishing loitering pattern',
     },
     summary: {
       id: 'Aturan v2: SOG 0,5-4 kn dengan perubahan haluan sering selama >= 30 menit di dalam zona fishing_ground atau restricted.',
@@ -5350,8 +5347,8 @@ export const METHODS: readonly Method[] = [
     status: 'implemented',
     needsCitation: true,
     notes: {
-      id: 'Pilihan desain v2. Literatur memakai pita kecepatan per jenis alat tangkap atau profil kecepatan per kapal (Natale 2015, de Souza 2016) dan klasifikasi CNN (Kroodsma 2018); pita 0,5-4 kn tidak ditemukan di sumber terverifikasi dan "perubahan haluan sering" belum punya definisi operasional. Dalam terminologi GFW/Miller, "loitering" menggambarkan kapal pengangkut, bukan aktivitas menangkap ikan: nama ini dapat menyesatkan.',
-      en: "v2 design choice. The literature uses gear-specific speed bands or per-vessel speed profiles (Natale 2015, de Souza 2016) and CNN classifiers (Kroodsma 2018); the 0.5-4 kn band was not found in a verified source and 'frequent course changes' has no operational definition yet. In GFW/Miller terminology 'loitering' describes carrier vessels, not fishing activity: the name may mislead.",
+      id: 'Khusus v2 (tidak ada di MVP). Pilihan desain v2. Literatur memakai pita kecepatan per jenis alat tangkap atau profil kecepatan per kapal (Natale 2015, de Souza 2016) dan klasifikasi CNN (Kroodsma 2018); pita 0,5-4 kn tidak ditemukan di sumber terverifikasi dan "perubahan haluan sering" belum punya definisi operasional. Dalam terminologi GFW/Miller, "loitering" menggambarkan kapal pengangkut, bukan aktivitas menangkap ikan: nama ini dapat menyesatkan.',
+      en: "v2 only (not in the MVP). v2 design choice. The literature uses gear-specific speed bands or per-vessel speed profiles (Natale 2015, de Souza 2016) and CNN classifiers (Kroodsma 2018); the 0.5-4 kn band was not found in a verified source and 'frequent course changes' has no operational definition yet. In GFW/Miller terminology 'loitering' describes carrier vessels, not fishing activity: the name may mislead.",
     },
   },
   {

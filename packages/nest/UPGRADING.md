@@ -1,7 +1,56 @@
 # Upgrading services to `@darmawanweb/ais-its-nest` 0.3
 
+- [0.3.1 -> 0.3.2](#031---032) (kit 0.3.2 with contracts 0.4.2: NATS authentication)
 - [0.3.0 -> 0.3.1](#030---031) (kit 0.3.1 with contracts 0.4.1: the kit patch K1–K9)
 - [Upgrading from 0.2 to 0.3.0](#upgrading-from-02-to-030)
+
+## 0.3.1 -> 0.3.2
+
+From kit **0.3.1** / contracts **0.4.1** to kit **0.3.2** / contracts **0.4.2**. Additive: without
+the new variables nothing changes, so there is no rollout order and no code change. What changed:
+[CHANGELOG.md](CHANGELOG.md#032---2026-11-29) (kit) and the repository
+[CHANGELOG](../../CHANGELOG.md) (contracts 0.4.2).
+
+### Every service
+
+**Update.** `"@darmawanweb/ais-its-contracts": "^0.4.2"` and `"@darmawanweb/ais-its-nest":
+"^0.3.2"` in `package.json`, then `pnpm install` so that the lockfile moves both (`pnpm why
+@darmawanweb/ais-its-nest` shows 0.3.2 only).
+
+**Configure (deployments).** Give every service its own NATS user (infra/nats/nats.conf,
+production accounts) and set, from a Secret, **one** of `NATS_USER` + `NATS_PASSWORD`,
+`NATS_TOKEN`, `NATS_CREDS_FILE` (mounted `.creds` file) or `NATS_NKEY_SEED`; with `tls://` URLs
+and a private CA also `NATS_TLS_CA_FILE`. Add the names to the service's `.env.example` and the
+README configuration table (secret, optional). Until then a production instance logs
+`NATS without credentials in production: …` at connect; `NATS_ALLOW_ANONYMOUS=true` silences it
+for a bus that is protected otherwise. **The next minor release of the kit refuses to start in
+production without credentials** (as it does for the development `INTERNAL_TOKEN`).
+
+**Check tests.** Configuration tests that build a production configuration keep passing (the
+missing credentials are a warning, not an error). A test that sets `user:password@` in `NATS_URL`
+now authenticates with it instead of ignoring it.
+
+**Verify.** `pnpm lint`, `pnpm typecheck`, `pnpm test` (unit and integration), `pnpm build`, the
+`openapi.json` check (unchanged by this release), and a boot: the startup line reads
+`Connected to NATS <server> without credentials` in development and names the method when one is
+set (`as a user (password)`, `with a token`, `with a credentials file (JWT)`, `with an nkey`).
+
+### notification (contracts 0.4.2)
+
+Fill the new optional members of `RealtimeAlert` in every `alert:raised` / `alert:updated` push
+(raise, acknowledgement, user resolution, detector resolution): `messageKey` / `messageParams`
+(as in `AlertDto`), `resolvedAt`, `resolvedBy`, `resolutionEventId`, `resolutionReason`,
+`resolutionMessageKey`, `resolutionMessageParams` (`null` when not applicable). Mixed versions
+during a rollout are harmless: a replica on 0.4.1 strips the members from fan-out messages, and
+clients then fetch `GET /alerts/:id` as before. Verify: a detector resolution pushes
+`alert:updated` with `status: "resolved"`, `resolutionEventId` and `resolutionMessageKey` set; a
+user resolution with `resolvedBy` set.
+
+### Clients (apps/web)
+
+`alertTypeShortLabel(type, locale)` / `ALERT_TYPE_SHORT_LABELS` replace local short detector
+names; `RealtimeAlert.resolution*` replaces the `GET /alerts/:id` after `alert:updated` when
+present.
 
 ## 0.3.0 -> 0.3.1
 

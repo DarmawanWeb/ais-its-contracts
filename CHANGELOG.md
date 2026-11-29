@@ -7,6 +7,49 @@ All notable changes to this repository are documented in this file. The format f
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-29
+
+`@darmawanweb/ais-its-contracts` 0.4.2 and `@darmawanweb/ais-its-nest` 0.3.2. Additive patch
+releases: the `^0.4.x` / `^0.3.x` ranges of the services accept them. The kit's change (NATS
+authentication: `NATS_USER`/`NATS_PASSWORD`, `NATS_TOKEN`, `NATS_CREDS_FILE`, `NATS_NKEY_SEED`,
+URL userinfo, `NATS_TLS_CA_FILE`, a production warning without credentials) is listed in
+[`packages/nest/CHANGELOG.md`](packages/nest/CHANGELOG.md#032---2026-11-29), the service steps in
+[`packages/nest/UPGRADING.md`](packages/nest/UPGRADING.md#031---032).
+
+### Added
+
+#### `@darmawanweb/ais-its-contracts`
+
+- **`RealtimeAlert` resolution and text members** (optional): `resolvedAt`, `resolvedBy`,
+  `resolutionEventId`, `resolutionReason`, `resolutionMessageKey`, `resolutionMessageParams`
+  (the resolution fields of the inbox `AlertDto`) and `messageKey` / `messageParams` (the
+  localizable text of the raise, so far only in `data`). A producer that fills them lets clients
+  render a resolution from `alert:updated` without `GET /alerts/:id`. Absent from producers on
+  0.4.1, and stripped by consumers on 0.4.1 (`RealtimeAlertSchema` and the fan-out schema parse
+  objects, unknown keys are dropped): clients keep the fetch as fallback.
+- `AlertMessageKeySchema` (`ALERT_MESSAGE_KEY_PATTERN` `<domain>.<detector>.<situation>`, at most
+  `ALERT_MESSAGE_KEY_MAX_LENGTH` = 128) and `AlertMessageParamsSchema` (flat strings, numbers,
+  booleans; `AlertMessageParams`), the shapes the detectors put into alert `data`.
+- **Short alert-type labels**: `ALERT_TYPE_SHORT_LABELS` / `alertTypeShortLabel(type, locale)`,
+  the detector names of the analytics pages for badges, chips and toasts (`fishing`
+  "Penangkapan Ikan Ilegal" / "Illegal Fishing", `dark` "Kapal Gelap" / "Dark Vessel", `anomaly`
+  "Anomali Status Navigasi" / "Navigational Status Anomaly", `transhipment` "Transhipment", `ews`
+  "EWS Pipa" / "Pipeline EWS", `collision` "Risiko Tubrukan" / "Collision Risk", `geofence`
+  "Masuk Zona" / "Zone Entry"); unknown types are shown by their id.
+
+### Changed
+
+- **Methodology catalog: user-facing method names.** Eight names carried implementation remarks
+  that the web app showed to users ("… di frontend", "(varian legacy)", "(legacy: …; v2: …)",
+  "khusus v2", "Frontend …", "v2 only"): `geo.fe_marker_clustering`, `ews.fe_buffer_polygons`,
+  `weather.kwon_form_coefficient`, `cii.attained_accumulation`,
+  `transhipment.fe_accuracy_display`, `dark.ais_gap`, `geo.geofence_enter` and
+  `fishing.loitering` now have plain names in `id` and `en`; the remarks moved to the start of
+  their `notes`. Ids, formulas and references are unchanged (`docs/references/methods.json`,
+  `docs/METHODOLOGY.md`).
+- zod issue options use `error` instead of the deprecated `message` (typescript-eslint 8.74
+  `no-deprecated`); messages are unchanged. typescript-eslint `^8.74.0` in this repository.
+
 ## [0.4.1] - 2026-11-29
 
 `@darmawanweb/ais-its-contracts` 0.4.1 and `@darmawanweb/ais-its-nest` 0.3.1: the follow-ups the

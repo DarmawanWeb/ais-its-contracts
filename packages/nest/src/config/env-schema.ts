@@ -74,13 +74,16 @@ const PortSchema = envInteger(0, 65_535);
  * (`audit.v1.<service>`), a metrics label and the event `source`.
  */
 export const ServiceNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, {
-  message: 'Expected lowercase letters, digits and dashes, e.g. "fleet"',
+  error: 'Expected lowercase letters, digits and dashes, e.g. "fleet"',
 });
 
 /** An unquoted PostgreSQL identifier (schema names). */
 export const SqlIdentifierSchema = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, {
-  message: 'Expected a lowercase SQL identifier, e.g. "fleet"',
+  error: 'Expected a lowercase SQL identifier, e.g. "fleet"',
 });
+
+/** A NATS user nkey seed: `SU` followed by base32 (58 characters in all). */
+export const NKEY_USER_SEED_PATTERN = /^SU[A-Z2-7]{56}$/;
 
 /** Comma separated `nats://`, `tls://` or `ws(s)://` server URLs. */
 const NatsServersSchema = envList().pipe(
@@ -121,7 +124,7 @@ const TrustedProxiesSchema = envList()
       (entries.length === 1 && entries[0] === 'none') ||
       (entries.length > 0 && entries.every(isProxyAddress)),
     {
-      message:
+      error:
         'Expected "none" or comma separated IPs, CIDRs, loopback, linklocal, uniquelocal',
     },
   )
@@ -159,9 +162,33 @@ export const baseEnvSchema = z.object({
   NATS_DURABLE_PREFIX: z
     .string()
     .regex(/^[A-Za-z0-9_-]{0,32}$/, {
-      message: 'Expected up to 32 letters, digits, "-" or "_"',
+      error: 'Expected up to 32 letters, digits, "-" or "_"',
     })
     .default(''),
+  /**
+   * NATS credentials (spec §7, infra/nats/nats.conf accounts). At most one
+   * method: `NATS_USER` + `NATS_PASSWORD`, `NATS_TOKEN`, `NATS_CREDS_FILE`
+   * (decentralized JWT `.creds` file) or `NATS_NKEY_SEED`; `user:password@`
+   * (or `token@`) in the `NATS_URL` entries is accepted instead and stripped
+   * before connecting. Required in production unless `NATS_ALLOW_ANONYMOUS`.
+   */
+  NATS_USER: z.string().min(1).optional(),
+  NATS_PASSWORD: z.string().min(1).optional(),
+  NATS_TOKEN: z.string().min(1).optional(),
+  NATS_CREDS_FILE: z.string().min(1).optional(),
+  NATS_NKEY_SEED: z
+    .string()
+    .regex(NKEY_USER_SEED_PATTERN, {
+      error: 'Expected a NATS user nkey seed ("SU…", base32)',
+    })
+    .optional(),
+  /** CA bundle (PEM file) that signs the server certificate of `tls://` URLs. */
+  NATS_TLS_CA_FILE: z.string().min(1).optional(),
+  /**
+   * `true` accepts a production NATS without credentials (a bus reachable
+   * only through a network policy or a mesh with mutual TLS). Default `false`.
+   */
+  NATS_ALLOW_ANONYMOUS: envBoolean().default(false),
   REDIS_URL: envUrl(['redis', 'rediss']).default('redis://localhost:6379'),
   AUTH_JWKS_URL: envUrl(['http', 'https']).default(
     'http://localhost:3001/.well-known/jwks.json',

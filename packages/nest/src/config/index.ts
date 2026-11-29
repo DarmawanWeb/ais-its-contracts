@@ -26,8 +26,18 @@ export {
   LOG_LEVELS,
   type LogLevel,
   MIN_PRODUCTION_INTERNAL_TOKEN_LENGTH,
+  NKEY_USER_SEED_PATTERN,
   NODE_ENVS,
   type NodeEnv,
   ServiceNameSchema,
   SqlIdentifierSchema,
 } from './env-schema.js';
+export {
+  NATS_ANONYMOUS_PRODUCTION_WARNING,
+  type NatsAuthMethod,
+  type NatsCredentials,
+  type NatsCredentialsEnv,
+  type NatsCredentialsIssue,
+  resolveNatsCredentials,
+  type ResolvedNatsCredentials,
+} from './nats-credentials.js';
