@@ -10,15 +10,17 @@ import { headers as natsHeaders } from '@nats-io/transport-node';
 
 import { errorMessage } from '../common/retry.js';
 import { KeyedSerialQueue, Semaphore } from '../common/semaphore.js';
+import { remainingShutdownMs } from '../common/shutdown-deadline.js';
 import {
   type ConsumerEnsureOutcome,
   ensureDurableConsumer,
 } from './consumer-config.js';
 import { decideFailure, retryDelayMs } from './delivery-policy.js';
-import type {
-  DurableHandlerSettings,
-  ExclusiveConsumerEvent,
-  ExclusiveConsumerTransition,
+import {
+  DEFAULT_PINNED_TTL_MS,
+  type DurableHandlerSettings,
+  type ExclusiveConsumerEvent,
+  type ExclusiveConsumerTransition,
 } from './event-handler.decorator.js';
 import { DLQ_HEADERS, headerValue } from './headers.js';
 import {
@@ -62,6 +64,42 @@ const MIN_SAFE_PINNED_TTL_MS = 3000;
 /** Header with the pin id on the messages of an exclusive consumer. */
 const PIN_ID_HEADER = 'Nats-Pin-Id';
 
+/** Longest interval of the pin watchdog of an exclusive consumer, ms. */
+const MAX_WATCHDOG_INTERVAL_MS = 1000;
+
+/** Longest wait of a stopping exclusive consumer for the release of its pin, ms. */
+const STOP_RELEASE_TIMEOUT_MS = 2000;
+
+/**
+ * Part of the shutdown budget a stopping consumer leaves to the shutdown
+ * hooks after it (the NATS drain takes up to 5 s of it by default), ms.
+ */
+const STOP_RESERVE_MS = 7000;
+
+/** What {@link DurableConsumerRunner} waits resolve to once the runner stops. */
+const STOPPED = Symbol('stopped');
+
+/**
+ * How long a stopping exclusive consumer waits for the server to release
+ * its pin, ms: 2 s or, while a shutdown deadline runs (`SIGTERM`), what is
+ * left of it less 7 s, whichever is smaller. `0` skips the release (the
+ * server moves the pin after its TTL).
+ */
+export function stopReleaseBoundMs(remainingMs: number | undefined): number {
+  if (remainingMs === undefined) return STOP_RELEASE_TIMEOUT_MS;
+  return Math.max(
+    0,
+    Math.min(STOP_RELEASE_TIMEOUT_MS, remainingMs - STOP_RESERVE_MS),
+  );
+}
+
+/**
+ * Redelivery delay of a message an exclusive consumer returns unhandled
+ * because, when its turn came, this instance was not (or no longer) the
+ * confirmed active one, ms.
+ */
+export const RETURNED_MESSAGE_DELAY_MS = 1000;
+
 /**
  * A consumer that has neither received a message nor a server heartbeat for
  * this long, or whose recovery keeps failing for this long, reports itself
@@ -86,6 +124,58 @@ export function pullExpiresMsFor(
       Math.floor(settings.exclusive.pinnedTtlMs / 3),
     ),
   );
+}
+
+/** Idle heartbeat interval of the pull requests of a durable consumer, ms (half the pull expiry, at least 500 ms). */
+export function idleHeartbeatMsFor(
+  settings: Pick<DurableHandlerSettings, 'exclusive'>,
+): number {
+  return Math.max(500, Math.floor(pullExpiresMsFor(settings) / 2));
+}
+
+/**
+ * How long an exclusive consumer instance may go without confirmed contact
+ * with the server before the server may have pinned another instance, ms
+ * (`undefined` for shared consumers): `max(2 × heartbeat, pinnedTtlMs −
+ * expires − heartbeat)` with `expires` = {@link pullExpiresMsFor} and
+ * `heartbeat` = {@link idleHeartbeatMsFor} — half the pinned TTL for TTLs of
+ * 3 to 90 s (15 s at the default 30 s).
+ *
+ * The server unpins an instance `pinnedTtlMs` after the last pull carrying
+ * its pin reached it. Every server message the instance receives (a
+ * message, an idle heartbeat, the expiry notice of a pull) belongs to a
+ * pull that is at most `expires` old, so the server cannot unpin the
+ * instance before `pinnedTtlMs − expires − d` after that contact, `d` being
+ * the transit time of the contact: deactivating after this bound is early
+ * enough while `d` stays below one heartbeat interval (the safety margin,
+ * 5 s at the default TTL). A healthy active instance hears from the server
+ * at least every heartbeat interval, so it gives its pin up only after
+ * missing about three heartbeats in a row. The same bound detects pauses of
+ * the process (SIGSTOP, a blocked event loop). Below a TTL of 3 000 ms the
+ * bound cannot be kept (the kit warns at start).
+ */
+export function pinContactTimeoutMsFor(
+  settings: Pick<DurableHandlerSettings, 'exclusive'>,
+): number | undefined {
+  if (settings.exclusive === undefined) return undefined;
+  const expires = pullExpiresMsFor(settings);
+  const heartbeat = idleHeartbeatMsFor(settings);
+  return Math.max(
+    2 * heartbeat,
+    settings.exclusive.pinnedTtlMs - expires - heartbeat,
+  );
+}
+
+/**
+ * {@link pinContactTimeoutMsFor} of an exclusive consumer with this
+ * `pinnedTtlMs` (default 30 s → 15 s): how long an active instance may go
+ * without confirmed contact with the NATS server, or without running at all
+ * (a pause), before it gives its pin up (`contact_lost`, `paused`).
+ */
+export function pinContactTimeoutMs(
+  pinnedTtlMs: number = DEFAULT_PINNED_TTL_MS,
+): number {
+  return pinContactTimeoutMsFor({ exclusive: { group: '', pinnedTtlMs } }) ?? 0;
 }
 
 /** `true` for a subject with a `*` or `>` token. */
@@ -149,20 +239,67 @@ export interface ConsumerHealth {
 /** Hooks of an exclusive {@link DurableConsumerRunner} (see `ExclusiveConsumerListener`). */
 export interface DurableConsumerRunnerOptions {
   /**
-   * Runs when this instance becomes the active one; dispatch of the
-   * message that revealed the pin and of every later one waits until it
-   * settles. A rejection naks those messages with backoff and the hook runs
-   * again on the next message.
+   * Runs when this instance becomes the active one — also again, for the
+   * same pin, when the server confirms the pin after a pause of the process
+   * (`previous === pinId`); dispatch of the message that revealed the pin
+   * and of every later one waits until it settles. A rejection naks those
+   * messages with backoff and the hook runs again on the next message.
    */
   readonly onActivated?:
     ((event: ExclusiveConsumerEvent) => void | Promise<void>) | undefined;
   /**
-   * Runs when another instance took over (after the handlers of the ended
-   * period settled) and on a graceful stop (before the pin is released).
-   * Errors are logged and ignored.
+   * Runs when another instance took over, when this instance gave its pin up
+   * (`contact_lost`, `paused`) — after the handlers of the ended period
+   * settled — and on a graceful stop (before the pin is released). Errors
+   * are logged and ignored.
    */
   readonly onDeactivated?:
     ((event: ExclusiveConsumerEvent) => void | Promise<void>) | undefined;
+  /**
+   * Called synchronously whenever {@link DurableConsumerRunner.state}
+   * changes, before any hook runs: e.g. to stop the timers of the active
+   * instance at once (`onDeactivated` waits for the handlers of the ended
+   * period). Errors are logged and ignored.
+   */
+  readonly onStateChange?: ((state: ConsumerState) => void) | undefined;
+  /** Monotonic clock, ms (tests). Default `performance.now()`. */
+  readonly clock?: (() => number) | undefined;
+}
+
+/**
+ * How far the ack deadline of a received message has moved, as far as the
+ * server can know (exclusive consumers return messages by it).
+ */
+interface AckProgress {
+  /**
+   * Monotonic ms of the last `working()` sent while the deadline was still
+   * ahead, or of the arrival (after a pause: the pause's start, the earliest
+   * the server may have sent it).
+   */
+  at: number;
+  /**
+   * The deadline may have passed and the server may have redelivered the
+   * message already (a pause longer than it, or a lost contact with the
+   * server): it must not be nak'd.
+   */
+  expired: boolean;
+}
+
+/**
+ * Margin of {@link AckProgress}: a deadline less than this ahead counts as
+ * passed (transit, a late heartbeat timer), ms: the nak delay of a returned
+ * message, at most a third of `ackWaitMs`.
+ */
+function ackMarginMs(ackWaitMs: number): number {
+  return Math.min(RETURNED_MESSAGE_DELAY_MS, Math.floor(ackWaitMs / 3));
+}
+
+/** What a received message of an exclusive consumer may be dispatched under. */
+interface DispatchTicket {
+  /** Its `Nats-Pin-Id`. */
+  readonly pinId: string;
+  /** The runner's epoch when it arrived. */
+  readonly epoch: number;
 }
 
 /** The `pinned_client_id` of `group` in a consumer info (NATS ≥ 2.11). */
@@ -196,7 +333,16 @@ function pinnedClientId(info: unknown, group: string): string | undefined {
  * from the messages' `Nats-Pin-Id`: a new pin activates the instance
  * (`onActivated` gates dispatch), losing it re-subscribes at once as a
  * standby (`onDeactivated`), and a graceful stop releases the pin so a
- * standby takes over without waiting for the pinned TTL.
+ * standby takes over without waiting for the pinned TTL. A message is
+ * dispatched only while this instance is the confirmed active one for its
+ * pin, in the period it arrived in; otherwise it is returned for
+ * redelivery (`nak`, outcome `returned`). Two situations make an active
+ * instance give its pin up although no unpin notice arrived (bound:
+ * {@link pinContactTimeoutMsFor}): no confirmed contact with the server for
+ * that long (cut off from NATS: `contact_lost`, it subscribes afresh and is
+ * activated again only by a new pin), and a pause of the process that long
+ * (`paused`: what it buffered is returned, and the server is asked whether
+ * it still pins this instance before it activates again).
  */
 export class DurableConsumerRunner {
   private readonly logger: Logger;
@@ -204,11 +350,36 @@ export class DurableConsumerRunner {
   private readonly inFlight = new Set<Promise<void>>();
   private readonly slots: Semaphore;
   private readonly queue = new KeyedSerialQueue();
+  private readonly clock: () => number;
+  /** {@link pinContactTimeoutMsFor}; `undefined` for shared consumers. */
+  private readonly contactTimeoutMs: number | undefined;
   private messages: ConsumerMessages | undefined;
   private supervisor: Promise<void> | undefined;
+  /** Settles with {@link STOPPED} when {@link stop} begins. */
+  private readonly stopSignal: Promise<typeof STOPPED>;
+  private signalStop: () => void = () => undefined;
   private recovering: Promise<void> | undefined;
   private stopping = false;
   private currentState: ConsumerState;
+  /** Last time this runner's code ran (monotonic ms); a longer silence is a pause of the process. */
+  private lastRunAt: number;
+  /** Last confirmed contact with the server (monotonic ms). */
+  private lastContactAt: number | undefined;
+  /** Changes with every role change: a message is dispatched only in the period it arrived in. */
+  private epoch = 0;
+  /** After a pause: nothing activates until the server confirmed the pin. */
+  private confirming = false;
+  /** Start of the pause being confirmed (monotonic ms). */
+  private pausedSince: number | undefined;
+  /** Ack progress of the messages received and not settled yet (exclusive consumers). */
+  private readonly received = new Set<AckProgress>();
+  /** Identifies the current pin check (a newer pause or an unpin supersedes it). */
+  private checkGeneration = 0;
+  /** Latest pin id seen on a message while confirming. */
+  private seenPinId: string | undefined;
+  /** A pin given up after a contact loss: released once the server answers, if it still holds it. */
+  private abandonedPinId: string | undefined;
+  private watchdog: NodeJS.Timeout | undefined;
   /** Last `Nats-Pin-Id` seen on a message (exclusive consumers). */
   private pinId: string | undefined;
   /** Pin id of the period that ended last: its late messages never re-activate. */
@@ -239,6 +410,14 @@ export class DurableConsumerRunner {
     this.slots = new Semaphore(settings.concurrency);
     this.currentState =
       settings.exclusive === undefined ? 'shared' : 'starting';
+    this.clock = options.clock ?? (() => performance.now());
+    this.contactTimeoutMs = pinContactTimeoutMsFor(settings);
+    this.lastRunAt = this.clock();
+    this.stopSignal = new Promise((resolve) => {
+      this.signalStop = () => {
+        resolve(STOPPED);
+      };
+    });
   }
 
   /** Durable consumer name. */
@@ -246,8 +425,15 @@ export class DurableConsumerRunner {
     return this.settings.definition.durableName;
   }
 
-  /** Role of this instance (see {@link ConsumerState}). */
+  /**
+   * Role of this instance (see {@link ConsumerState}). Reading it first
+   * checks for a pause of the process (see {@link pinContactTimeoutMsFor}),
+   * so a timer that fires right after a pause never acts on a stale
+   * `active`: the instance is then a `standby` until the server confirms
+   * the pin.
+   */
   get state(): ConsumerState {
+    this.noteRun();
     return this.currentState;
   }
 
@@ -269,12 +455,18 @@ export class DurableConsumerRunner {
     await this.runtime.streams.ensure([definition.stream, 'DLQ'], 'consumer');
     await this.ensureConsumer();
     this.messages = await this.subscribe();
+    this.lastRunAt = this.clock();
     this.supervisor = this.supervise(this.messages);
     this.runtime.running?.add(this);
+    this.startWatchdog();
     this.logger.log(
       `Consuming ${definition.stream} ${definition.filterSubjects.join(',')} with ${this.handlerName} ` +
         `(concurrency ${this.settings.concurrency}, maxDeliver ${this.settings.maxDeliver}` +
-        `${exclusive === undefined ? '' : `, exclusive, pinned TTL ${exclusive.pinnedTtlMs} ms`})`,
+        `${
+          exclusive === undefined
+            ? ''
+            : `, exclusive, pinned TTL ${exclusive.pinnedTtlMs} ms, pin given up after ${this.contactTimeoutMs} ms without server contact`
+        })`,
     );
   }
 
@@ -282,11 +474,17 @@ export class DurableConsumerRunner {
    * Stops pulling, waits up to `timeoutMs` for in-flight handlers (then
    * aborts their `signal`), and naks messages received but not started.
    * An exclusive consumer then runs `onDeactivated` and, if this instance
-   * still holds the pin, releases it so a standby takes over at once.
+   * still holds the pin, releases it so a standby takes over at once
+   * (waiting at most {@link stopReleaseBoundMs}). Requests to the server
+   * that a re-subscription is waiting for (a server that does not answer)
+   * never delay the stop.
    */
   async stop(timeoutMs: number): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
+    this.signalStop();
+    clearInterval(this.watchdog);
+    this.checkGeneration += 1;
     this.runtime.running?.delete(this);
     await this.messages?.close().catch(() => undefined);
     const settled = Promise.allSettled([...this.inFlight]).then(
@@ -306,7 +504,32 @@ export class DurableConsumerRunner {
       this.deactivate('stopped'),
       sleep(timeoutMs, undefined, { ref: false }),
     ]);
-    await this.releasePin();
+    const boundMs = stopReleaseBoundMs(remainingShutdownMs());
+    const released =
+      boundMs === 0
+        ? 'skipped'
+        : await Promise.race([
+            this.releasePin(),
+            sleep(boundMs, 'timeout' as const, { ref: false }),
+          ]);
+    if (released === 'timeout')
+      this.logger.warn(
+        `Releasing the pin did not finish within ${boundMs} ms (server not answering): the server moves it after its TTL`,
+      );
+  }
+
+  /**
+   * `request`, or {@link STOPPED} as soon as the runner stops: a request to a
+   * server that does not answer never delays {@link stop}. A result that
+   * arrives after the stop goes to `discard`; a late failure is ignored.
+   */
+  private async untilStopped<T>(
+    request: Promise<T>,
+    discard: (late: T) => void = () => undefined,
+  ): Promise<T | typeof STOPPED> {
+    const outcome = await Promise.race([request, this.stopSignal]);
+    if (outcome === STOPPED) request.then(discard, () => undefined);
+    return outcome;
   }
 
   /** Liveness of the consumer (see {@link CONSUMER_STALL_THRESHOLD_MS}). */
@@ -368,11 +591,10 @@ export class DurableConsumerRunner {
     const { jetstream } = await this.runtime.client.ready();
     const { stream, durableName } = this.settings.definition;
     const consumer = await jetstream.consumers.get(stream, durableName);
-    const expires = pullExpiresMsFor(this.settings);
     const messages = await consumer.consume({
       max_messages: this.settings.maxAckPending,
-      expires,
-      idle_heartbeat: Math.max(500, Math.floor(expires / 2)),
+      expires: pullExpiresMsFor(this.settings),
+      idle_heartbeat: idleHeartbeatMsFor(this.settings),
       ...(this.settings.exclusive === undefined
         ? {}
         : { group: this.settings.exclusive.group }),
@@ -388,6 +610,16 @@ export class DurableConsumerRunner {
       for await (const status of messages.status()) {
         if (status.type === 'heartbeat' || status.type === 'next') {
           this.touch();
+          // `next` is this client's own pull: no news from the server.
+          if (status.type === 'heartbeat') this.serverContact();
+        } else if (
+          status.type === 'discard' ||
+          status.type === 'debug' ||
+          status.type === 'exceeded_limits' ||
+          status.type === 'flow_control'
+        ) {
+          // Status replies of the server to this consumer's pulls (e.g. 408 expiry).
+          this.serverContact();
         } else if (
           status.type === 'consumer_deleted' ||
           status.type === 'consumer_not_found' ||
@@ -401,9 +633,11 @@ export class DurableConsumerRunner {
           );
         } else if (status.type === 'consumer_pinned') {
           this.touch();
+          this.serverContact();
           if (this.settings.exclusive !== undefined) this.observePin(status.id);
         } else if (status.type === 'consumer_unpinned') {
           this.touch();
+          this.noteRun();
           this.onUnpinned(messages);
         }
         // Other notifications (flow control, discards, debug) need no action.
@@ -421,16 +655,24 @@ export class DurableConsumerRunner {
   private onUnpinned(messages: ConsumerMessages): void {
     if (this.currentState !== 'standby')
       this.logger.log('Another instance is active: standing by');
+    // The server said so: a pin check after a pause is moot.
+    this.checkGeneration += 1;
+    this.confirming = false;
+    this.seenPinId = undefined;
     void this.deactivate('unpinned');
-    this.currentState = 'standby';
+    this.setState('standby');
     if (this.isStopping()) return;
     this.closedBecause = 'unpinned';
     void messages.close().catch(() => undefined);
   }
 
-  /** Notes the pin of a message: a new pin activates this instance. */
+  /** Notes the pin of a message: a new pin activates this instance (after a pause: once confirmed). */
   private observePin(pinId: string): void {
     if (pinId === '' || pinId === this.lostPinId) return;
+    if (this.confirming) {
+      this.seenPinId = pinId;
+      return;
+    }
     if (
       pinId === this.pinId &&
       this.currentState === 'active' &&
@@ -438,6 +680,195 @@ export class DurableConsumerRunner {
     )
       return;
     this.activate(pinId);
+  }
+
+  /** Changes the role; `onStateChange` hears of it before any hook runs. */
+  private setState(state: ConsumerState): void {
+    if (this.currentState === state) return;
+    this.currentState = state;
+    try {
+      this.options.onStateChange?.(state);
+    } catch (error) {
+      this.logger.warn(`State listener failed: ${errorMessage(error)}`);
+    }
+  }
+
+  /**
+   * Notes that this runner's code runs now. A silence longer than the pin
+   * bound means the process did not run (SIGSTOP, a blocked event loop):
+   * what arrives now may have waited in buffers since before the pin could
+   * have moved, so {@link onPaused} runs before it is looked at.
+   */
+  private noteRun(): void {
+    const bound = this.contactTimeoutMs;
+    // Not started yet (a slow boot is no pause).
+    if (bound === undefined || this.watchdog === undefined) return;
+    const now = this.clock();
+    const silence = now - this.lastRunAt;
+    this.lastRunAt = now;
+    if (silence > bound) this.onPaused(Math.round(silence));
+  }
+
+  /** A message, heartbeat or status reply of the server arrived (exclusive consumers). */
+  private serverContact(): void {
+    if (this.contactTimeoutMs === undefined) return;
+    this.noteRun();
+    this.lastContactAt = this.clock();
+  }
+
+  /**
+   * Watches the pin of an exclusive consumer: detects pauses of the process
+   * between messages and, on an active instance, the loss of contact with
+   * the server (see {@link pinContactTimeoutMsFor}).
+   */
+  private startWatchdog(): void {
+    const bound = this.contactTimeoutMs;
+    if (bound === undefined) return;
+    const interval = Math.max(
+      50,
+      Math.min(MAX_WATCHDOG_INTERVAL_MS, Math.floor(bound / 4)),
+    );
+    this.watchdog = setInterval(() => {
+      this.noteRun();
+      // I/O that waited while timers lagged (messages, heartbeats) goes first.
+      setImmediate(() => {
+        this.checkContact();
+      });
+    }, interval);
+    this.watchdog.unref();
+  }
+
+  /** Gives the pin up when an active instance heard nothing from the server for longer than the bound. */
+  private checkContact(): void {
+    const bound = this.contactTimeoutMs;
+    if (bound === undefined) return;
+    // A pause right before this check is a pause, not a contact loss.
+    this.noteRun();
+    if (this.isStopping() || this.confirming || this.currentState !== 'active')
+      return;
+    const silence = this.clock() - (this.lastContactAt ?? this.lastRunAt);
+    if (silence > bound) this.onContactLost(Math.round(silence));
+  }
+
+  /**
+   * No confirmed contact with the server for longer than the pin bound
+   * while active (cut off from NATS): the server may pin another instance
+   * from now on. This instance deactivates (`contact_lost`), stops pulling
+   * with its pin and subscribes afresh, so it becomes active again only
+   * through a new pin; the old pin is released once the server answers, if
+   * it still holds it.
+   */
+  private onContactLost(silenceMs: number): void {
+    this.logger.warn(
+      `No contact with the NATS server for ${silenceMs} ms (bound ${this.contactTimeoutMs} ms): another instance ` +
+        'may be pinned now; deactivating and subscribing afresh as a standby',
+    );
+    this.abandonedPinId = this.pinId;
+    // Their heartbeats may not have reached the server since the last
+    // contact, and a nak could reach it arbitrarily late (after it
+    // redelivered them): they are left to the server's redelivery.
+    for (const progress of this.received) progress.expired = true;
+    void this.deactivate('contact_lost');
+    this.abandonSubscription('contact lost');
+  }
+
+  /**
+   * The process did not run for longer than the pin bound (SIGSTOP, a
+   * blocked event loop): the server may have moved the pin meanwhile, and
+   * what was buffered (messages under the old pin, heartbeats) proves
+   * nothing. An active instance deactivates (`paused`); messages that
+   * arrived before and until the pin is confirmed are returned for
+   * redelivery; then the server is asked which instance it pins. If it is
+   * this one (its pin, or a new pin seen since), it activates again — its
+   * activation hook reloads the state before any message is dispatched —,
+   * otherwise it subscribes afresh as a standby.
+   */
+  private onPaused(silenceMs: number): void {
+    if (this.isStopping()) return;
+    this.epoch += 1;
+    const active = this.currentState === 'active';
+    const activePin = active ? this.pinId : undefined;
+    this.logger.warn(
+      `This process did not run for ${silenceMs} ms (paused or blocked event loop; bound ${this.contactTimeoutMs} ms): ` +
+        `messages received so far are returned for redelivery${active ? ', deactivating' : ''} until the server confirms the pin`,
+    );
+    this.confirming = true;
+    this.pausedSince = this.clock() - silenceMs;
+    this.seenPinId = undefined;
+    this.checkGeneration += 1;
+    if (active) void this.deactivate('paused');
+    void this.checkPin(this.checkGeneration, activePin);
+  }
+
+  /** After a pause: activates again if the server still (or newly) pins this instance. */
+  private async checkPin(
+    generation: number,
+    activePin: string | undefined,
+  ): Promise<void> {
+    const { exclusive, definition } = this.settings;
+    if (exclusive === undefined) return;
+    let pinned: string | undefined;
+    let answered = true;
+    try {
+      const { manager } = await this.runtime.client.ready();
+      const info = await manager.consumers.info(
+        definition.stream,
+        definition.durableName,
+      );
+      pinned = pinnedClientId(info, exclusive.group);
+    } catch (error) {
+      answered = false;
+      this.logger.warn(
+        `Checking the pin after the pause failed: ${errorMessage(error)}`,
+      );
+    }
+    // The messages that arrived together with the answer are looked at first.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (this.isStopping() || generation !== this.checkGeneration) return;
+    this.confirming = false;
+    const candidate = this.seenPinId ?? activePin;
+    this.seenPinId = undefined;
+    if (answered && candidate !== undefined && pinned === candidate) {
+      this.logger.log(
+        `The server still pins this instance (pin ${candidate}): activating again`,
+      );
+      if (this.lostPinId === candidate) this.lostPinId = undefined;
+      this.activate(candidate);
+      return;
+    }
+    // Nothing was pinned here (a standby that saw no pin): nothing to give up.
+    if (candidate === undefined) return;
+    this.lostPinId = candidate;
+    this.logger.log(
+      answered
+        ? `The server pins ${pinned === undefined ? 'no instance' : 'another instance'} now: subscribing afresh as a standby`
+        : 'The pin could not be confirmed: subscribing afresh as a standby',
+    );
+    this.abandonSubscription('paused');
+  }
+
+  /** Closes the consume loop so that `supervise()` subscribes afresh (no stale pin id in the pulls). */
+  private abandonSubscription(reason: string): void {
+    if (this.isStopping()) return;
+    this.closedBecause = reason;
+    void this.messages?.close().catch(() => undefined);
+  }
+
+  /**
+   * `true` while a message that arrived with `ticket` may be dispatched:
+   * this instance is the confirmed active one for its pin, in the period it
+   * arrived in. Checks for a pause first: after `SIGCONT` the handler that
+   * was running may finish before any timer of this runner fires, and the
+   * next queued message must not be dispatched on the stale role.
+   */
+  private mayDispatch(ticket: DispatchTicket): boolean {
+    this.noteRun();
+    return (
+      !this.confirming &&
+      this.currentState === 'active' &&
+      ticket.epoch === this.epoch &&
+      ticket.pinId === this.pinId
+    );
   }
 
   /**
@@ -451,9 +882,11 @@ export class DurableConsumerRunner {
       this.activationPrevious = this.pinId;
       this.pinId = pinId;
       this.lostPinId = undefined;
+      this.epoch += 1;
+      this.lastContactAt = this.clock();
       if (this.currentState !== 'active')
         this.logger.log('Became the active instance of the consumer');
-      this.currentState = 'active';
+      this.setState('active');
       this.runtime.metrics.consumerActivations.inc({ consumer: this.name });
     }
     this.activationFailed = false;
@@ -484,16 +917,23 @@ export class DurableConsumerRunner {
 
   /**
    * Ends the active period of this instance: `onDeactivated` runs after the
-   * handlers of the period (`unpinned`) or of the stop settled. No-op when
-   * this instance is not active.
+   * handlers of the period (or of the stop) settled; messages of the period
+   * not dispatched yet are returned. No-op when this instance is not active.
    */
-  private deactivate(reason: 'unpinned' | 'stopped'): Promise<void> {
+  private deactivate(
+    reason: Exclude<ExclusiveConsumerTransition, 'pinned'>,
+  ): Promise<void> {
     if (this.currentState !== 'active') return Promise.resolve();
     const pinId = this.pinId;
     this.lostPinId = pinId;
-    this.currentState = 'standby';
+    this.epoch += 1;
+    this.setState('standby');
     this.activation = undefined;
     this.activationFailed = false;
+    this.runtime.metrics.consumerDeactivations.inc({
+      consumer: this.name,
+      reason,
+    });
     const hook = this.options.onDeactivated;
     if (hook === undefined) return Promise.resolve();
     const event = this.transition(pinId, this.activationPrevious, reason);
@@ -542,9 +982,9 @@ export class DurableConsumerRunner {
    * standby is pinned at once; a stale instance never unpins the active
    * one. Failures (NATS < 2.11, connection lost) are ignored.
    */
-  private async releasePin(): Promise<void> {
+  private async releasePin(pinId = this.pinId): Promise<boolean> {
     const { exclusive, definition } = this.settings;
-    if (exclusive === undefined || this.pinId === undefined) return;
+    if (exclusive === undefined || pinId === undefined) return true;
     try {
       const { manager } = await this.runtime.client.ready();
       const info = await manager.consumers.info(
@@ -552,11 +992,11 @@ export class DurableConsumerRunner {
         definition.durableName,
       );
       const pinned = pinnedClientId(info, exclusive.group);
-      if (pinned !== this.pinId) {
+      if (pinned !== pinId) {
         this.logger.debug(
           `Not releasing the pin: held by ${pinned ?? 'no instance'}, not this one`,
         );
-        return;
+        return true;
       }
       await manager.consumers.unpin(
         definition.stream,
@@ -564,10 +1004,12 @@ export class DurableConsumerRunner {
         exclusive.group,
       );
       this.logger.log('Released the pin: a standby takes over now');
+      return true;
     } catch (error) {
       this.logger.debug(
         `Releasing the pin failed (ignored): ${errorMessage(error)}`,
       );
+      return false;
     }
   }
 
@@ -633,14 +1075,33 @@ export class DurableConsumerRunner {
         }
       }
       if (this.isStopping()) break;
-      await sleep(RESUBSCRIBE_DELAY_MS, undefined, { ref: false });
-      if (this.isStopping()) break;
+      const slept = await this.untilStopped(
+        sleep(RESUBSCRIBE_DELAY_MS, undefined, { ref: false }),
+      );
+      if (slept === STOPPED || this.isStopping()) break;
       const reason = this.closedBecause;
       this.closedBecause = undefined;
       try {
-        await this.ensureConsumer();
-        messages = await this.subscribe();
+        // A pin given up after a contact loss: let the server pin anew at once.
+        if (this.abandonedPinId !== undefined) {
+          const released = await this.untilStopped(
+            this.releasePin(this.abandonedPinId),
+          );
+          if (released === STOPPED) break;
+          if (released) this.abandonedPinId = undefined;
+        }
+        if ((await this.untilStopped(this.ensureConsumer())) === STOPPED) break;
+        const subscribed = await this.untilStopped(this.subscribe(), (late) => {
+          void late.close().catch(() => undefined);
+        });
+        if (subscribed === STOPPED) break;
+        messages = subscribed;
         this.messages = messages;
+        if (this.isStopping()) {
+          // stop() closed the previous subscription before this one arrived.
+          await messages.close().catch(() => undefined);
+          break;
+        }
         this.recovered();
         if (reason === undefined)
           this.logger.warn('Consume loop re-established');
@@ -657,7 +1118,9 @@ export class DurableConsumerRunner {
    * Drains the client buffer eagerly: each message is heartbeated from its
    * arrival and waits in the process (bounded by `max_ack_pending`) for its
    * subject's turn and a handler slot. A message of an exclusive consumer
-   * also waits for the activation hook of its pin.
+   * also waits for the activation hook of its pin, and is returned instead
+   * of dispatched when this instance is no longer the confirmed active one
+   * for it by then.
    */
   private async consume(messages: ConsumerMessages): Promise<void> {
     const ordered =
@@ -669,20 +1132,35 @@ export class DurableConsumerRunner {
         message.nak();
         continue;
       }
+      let ticket: DispatchTicket | undefined;
       if (exclusive) {
-        const pinId = message.headers?.get(PIN_ID_HEADER);
-        if (pinId !== undefined) this.observePin(pinId);
+        this.serverContact();
+        const pinId = message.headers?.get(PIN_ID_HEADER) ?? '';
+        if (pinId !== '') {
+          this.observePin(pinId);
+          ticket = { pinId, epoch: this.epoch };
+        }
       }
       const gate = this.activation;
-      const heartbeat = this.startHeartbeat(message);
+      const progress: AckProgress = {
+        // Read from the buffers after a pause: possibly sent at its start.
+        at:
+          this.confirming && this.pausedSince !== undefined
+            ? this.pausedSince
+            : this.clock(),
+        expired: false,
+      };
+      if (exclusive) this.received.add(progress);
+      const heartbeat = this.startHeartbeat(message, progress);
       const work = async (): Promise<void> => {
         await this.slots.acquire();
         try {
           if (this.isStopping()) message.nak();
-          else await this.handle(message, gate);
+          else await this.handle(message, gate, ticket, progress);
         } finally {
           this.slots.release();
           clearInterval(heartbeat);
+          this.received.delete(progress);
         }
       };
       // Concurrency 1 keeps stream order through the FIFO semaphore.
@@ -692,11 +1170,23 @@ export class DurableConsumerRunner {
     }
   }
 
-  /** Keeps the message's ack deadline moving while it waits or runs. */
-  private startHeartbeat(message: JsMsg): NodeJS.Timeout {
-    const interval = Math.max(100, Math.floor(this.settings.ackWaitMs / 3));
+  /**
+   * Keeps the message's ack deadline moving while it waits or runs, and
+   * tracks it in `progress`: a heartbeat later than the deadline (a pause
+   * of the process) marks it expired.
+   */
+  private startHeartbeat(
+    message: JsMsg,
+    progress: AckProgress,
+  ): NodeJS.Timeout {
+    const { ackWaitMs } = this.settings;
+    const interval = Math.max(100, Math.floor(ackWaitMs / 3));
+    const margin = ackMarginMs(ackWaitMs);
     const timer = setInterval(() => {
+      const now = this.clock();
+      if (now - progress.at + margin >= ackWaitMs) progress.expired = true;
       message.working();
+      if (!progress.expired) progress.at = now;
     }, interval);
     timer.unref();
     return timer;
@@ -706,17 +1196,30 @@ export class DurableConsumerRunner {
   private async handle(
     message: JsMsg,
     gate: Promise<void> | undefined,
+    ticket: DispatchTicket | undefined,
+    progress: AckProgress,
   ): Promise<void> {
     const { definition } = this.settings;
     const labels = {
       stream: definition.stream,
       consumer: definition.durableName,
     };
+    if (ticket !== undefined && !this.mayDispatch(ticket)) {
+      const outcome = await this.returnMessage(message, progress);
+      this.runtime.metrics.consumed.inc({ ...labels, outcome });
+      return;
+    }
     if (gate !== undefined) {
       try {
         await gate;
       } catch (error) {
         const outcome = await this.settleGateFailure(message, error);
+        this.runtime.metrics.consumed.inc({ ...labels, outcome });
+        return;
+      }
+      // The role may have changed while the activation hook ran.
+      if (ticket !== undefined && !this.mayDispatch(ticket)) {
+        const outcome = await this.returnMessage(message, progress);
         this.runtime.metrics.consumed.inc({ ...labels, outcome });
         return;
       }
@@ -781,6 +1284,62 @@ export class DurableConsumerRunner {
     }
     message.ack();
     return 'ack';
+  }
+
+  /**
+   * Returns a message of an exclusive consumer unhandled: this instance was
+   * not the confirmed active one for it when its turn came (another
+   * instance took over, the pin was given up, or a pause left it
+   * unconfirmed). `nak` after {@link RETURNED_MESSAGE_DELAY_MS}, outcome
+   * `returned` (not a handler failure); on its last delivery, where the
+   * server would drop a nak'd message, it is dead-lettered instead. A
+   * message whose ack deadline may have passed (a pause longer than it) or
+   * that arrived before a lost contact is neither acknowledged nor nak'd:
+   * the server may already have redelivered it to the active instance, and
+   * a nak of the old delivery would deliver it there once more.
+   */
+  private async returnMessage(
+    message: JsMsg,
+    progress: AckProgress,
+  ): Promise<ConsumeOutcome> {
+    const deliveryCount = message.info.deliveryCount;
+    if (deliveryCount >= this.settings.maxDeliver) {
+      const reason =
+        'returned unhandled on its last delivery: this instance was not the confirmed active one';
+      try {
+        await this.deadLetter(message, new Error(reason));
+        message.ack();
+        this.logger.error(
+          `Dead-lettered message ${message.seq} on ${message.subject} (delivery ${deliveryCount}/${this.settings.maxDeliver}): ${reason}`,
+        );
+        return 'dead_letter';
+      } catch (error) {
+        this.logger.error(
+          `Dead-lettering returned message ${message.seq} failed: ${errorMessage(error)}`,
+        );
+      }
+    }
+    const { ackWaitMs } = this.settings;
+    if (
+      progress.expired ||
+      this.clock() - progress.at + ackMarginMs(ackWaitMs) >= ackWaitMs
+    ) {
+      progress.expired = true;
+      this.logger.debug(
+        `Leaving message ${message.seq} on ${message.subject} to the server's redelivery: not the confirmed active instance, ` +
+          'and its ack deadline may have passed (it may be redelivered already)',
+      );
+      return 'returned';
+    }
+    this.logger.debug(
+      `Returning message ${message.seq} on ${message.subject} for redelivery: not the confirmed active instance`,
+    );
+    try {
+      message.nak(RETURNED_MESSAGE_DELAY_MS);
+    } catch {
+      // Connection lost: the server redelivers after ack_wait.
+    }
+    return 'returned';
   }
 
   /**

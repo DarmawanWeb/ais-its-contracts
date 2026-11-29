@@ -567,13 +567,18 @@ consumers accept: unknown members are allowed and ignored.
 ## Versioning
 
 - The package follows [semantic versioning](https://semver.org). Breaking changes of an exported
-  TypeScript API require a major version (a minor version while the package is `0.x`).
+  TypeScript API require a major version (a minor version while the package is `0.x`). **While the
+  package is `0.x`, compatible (additive) changes ship as patch releases** (`0.4.0` → `0.4.1`), so
+  that the `^0.4.0` ranges of the services and of `@darmawanweb/ais-its-nest` accept them; a new
+  `0.x` minor is breaking for every `^0.x` range and is used only for breaking changes or
+  releases that need a coordinated upgrade. "Minor release" below means "compatible release"
+  (a patch while `0.x`).
 - **Event types are versioned by their `.vN` suffix and never changed incompatibly.** A compatible
   change (a new optional member, a new enum value consumers can ignore) keeps the type and ships in
-  a minor release; anything else is a new type (`….v2`) published side by side until every
-  consumer has migrated.
-- New alert types are compatible: they are added to `ALERT_TYPES` in a minor release and older
-  consumers parse them as plain strings.
+  a compatible release (e.g. the optional `labels` of `audit.recorded.v1` in 0.4.1); anything else
+  is a new type (`….v2`) published side by side until every consumer has migrated.
+- New alert types are compatible: they are added to `ALERT_TYPES` in a compatible release and
+  older consumers parse them as plain strings.
 - Removing an event type, a permission, a role or an error code is a major change.
 - Consumers ignore (strip) unknown payload members, so producers may be upgraded first.
 - A **new event type** is a minor release, but a consumer that should act on it must be upgraded

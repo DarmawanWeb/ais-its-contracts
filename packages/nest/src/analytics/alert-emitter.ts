@@ -18,6 +18,7 @@ import {
 } from '@darmawanweb/ais-its-contracts/events';
 import { Logger } from '@nestjs/common';
 
+import { errorMessage } from '../common/retry.js';
 import { KeyedSerialQueue } from '../common/semaphore.js';
 
 /** Default {@link AlertEmitterOptions.cooldownMs}: 10 min. */
@@ -218,6 +219,54 @@ export interface AlertPersistence {
    * when the store has them.
    */
   loadOpen?(): Promise<readonly OpenAlert[]>;
+  /**
+   * Resolutions recorded by {@link onResolved} with an `eventId` whose
+   * `alert.resolved.v1` was not confirmed by {@link onResolutionPublished}
+   * — those still waiting for the alert cooldown when a process crashed.
+   * The detector runner announces them at once (same event id) when this
+   * instance becomes the active one (or at startup without an exclusive
+   * consumer), as the deactivation of the instance that resolved them would
+   * have, so a crash never leaves an inbox alert open. Return only recent
+   * ones (e.g. resolved in the last day), with the occurrence as it ended.
+   * Optional: without it a crash within the cooldown loses the
+   * announcement.
+   */
+  loadUnannounced?(): Promise<readonly UnannouncedResolution[]>;
+  /**
+   * The `alert.resolved.v1` of a resolution was stored by JetStream: mark
+   * it announced, so {@link loadUnannounced} no longer returns it. A
+   * failure is logged and ignored (the resolution may be announced once
+   * more, with the same event id: consumers deduplicate it).
+   */
+  onResolutionPublished?(resolution: PublishedResolution): Promise<void>;
+}
+
+/** A resolution whose announcement may be lost ({@link AlertPersistence.loadUnannounced}). */
+export interface UnannouncedResolution {
+  /** The occurrence as it ended (mapped like {@link AlertPersistence.loadOpen}). */
+  readonly alert: OpenAlert;
+  /** End of the condition (`AlertResolution.resolvedAt`). */
+  readonly resolvedAt: Date;
+  /** Why it ended (`AlertResolution.reason`). */
+  readonly reason?: string | null | undefined;
+  /** `AlertResolution.data`. */
+  readonly data?: Readonly<Record<string, unknown>> | undefined;
+  /** `AlertResolution.eventId` stored by `onResolved`: the event keeps its id. */
+  readonly eventId: string;
+}
+
+/** An announced resolution ({@link AlertPersistence.onResolutionPublished}). */
+export interface PublishedResolution {
+  readonly dedupKey: string;
+  readonly alertId: string;
+  /** Id of the published `alert.resolved.v1` (envelope id, `Nats-Msg-Id`). */
+  readonly eventId: string;
+}
+
+/** Options of {@link AlertEmitter.restoreUnannounced}. */
+export interface AlertRestoreUnannouncedOptions {
+  /** Restores only the resolutions whose occurrence this accepts (default: all). */
+  readonly filter?: ((alert: OpenAlert) => boolean) | undefined;
 }
 
 /** Options of {@link AlertEmitter.resolve}. */
@@ -419,6 +468,85 @@ export class AlertEmitter {
    */
   restore(alerts: readonly OpenAlert[]): void {
     for (const alert of alerts) this.install(normalizeOpen(alert));
+  }
+
+  /**
+   * Announces resolutions whose announcement may have been lost
+   * (`AlertPersistence.loadUnannounced`, e.g. after a crash within the
+   * cooldown): each `alert.resolved.v1` goes out at once with its stored
+   * event id — as the deactivation of the instance that resolved it would
+   * have published it — and is marked announced
+   * (`AlertPersistence.onResolutionPublished`). The key's cooldown is not
+   * restored: the instance that resolved it may still be alive and announce
+   * it too (the same event id, which consumers deduplicate), so a later
+   * signal of the key raises a new occurrence, as after any failover,
+   * instead of silently reopening one that subscribers saw end. A
+   * publication that fails stays pending and is retried with the same id
+   * ({@link retryPending}, {@link flush}). Skipped: resolutions outside
+   * `filter`, of an occurrence that is open here again, already pending
+   * here, of a key whose earlier pending resolution cannot be published
+   * first, or that cannot be built (no domain or method id). Runs each key
+   * in turn with its other operations; keys run concurrently.
+   *
+   * @returns how many were taken over (published, or pending after a
+   *   failed publication).
+   */
+  async restoreUnannounced(
+    resolutions: readonly UnannouncedResolution[],
+    options: AlertRestoreUnannouncedOptions = {},
+  ): Promise<number> {
+    if (this.options.publishResolution === undefined) return 0;
+    const inScope = options.filter ?? (() => true);
+    const taken = await Promise.all(
+      resolutions.map((resolution) => {
+        const alert = normalizeOpen(resolution.alert);
+        if (!inScope(alert)) return Promise.resolve(false);
+        // Queued in order: resolutions of one key are announced in turn.
+        return this.runKeyed(alert.dedupKey, () =>
+          this.restoreUnannouncedNow(alert, resolution),
+        );
+      }),
+    );
+    return taken.filter(Boolean).length;
+  }
+
+  private async restoreUnannouncedNow(
+    alert: OpenAlert,
+    resolution: UnannouncedResolution,
+  ): Promise<boolean> {
+    const key = alert.dedupKey;
+    if (this.open.get(key)?.alertId === alert.alertId) return false;
+    const existing = this.pendingResolutions.get(key);
+    if (existing?.event.alertId === alert.alertId) return false;
+    const built = this.resolutionEvent(alert, resolution.resolvedAt, {
+      reason: resolution.reason ?? undefined,
+      data: resolution.data,
+    });
+    if (built === undefined) return false;
+    if (existing !== undefined) {
+      // An earlier resolution of the key still pending here goes out first.
+      try {
+        await this.publishPendingResolution(key, true);
+      } catch (error) {
+        this.logger.warn(
+          `Announcing the unannounced resolution ${resolution.eventId} of ${key} waits for a later activation (an earlier resolution of the key is unpublished): ${errorMessage(error)}`,
+        );
+        return false;
+      }
+    }
+    // Due now: the cooldown cannot be kept across a change of instance.
+    this.pendingResolutions.set(key, {
+      event: { ...built, id: resolution.eventId },
+      dueAt: Number.NEGATIVE_INFINITY,
+    });
+    try {
+      await this.publishPendingResolution(key, true);
+    } catch (error) {
+      this.logger.warn(
+        `Announcing the unannounced resolution ${resolution.eventId} of ${key} failed (retried with the same event id): ${errorMessage(error)}`,
+      );
+    }
+    return true;
   }
 
   /** Restores the open occurrences of the persistence hook, if it has `loadOpen`; returns how many. */
@@ -1033,7 +1161,30 @@ export class AlertEmitter {
     await publish(pending.event);
     if (this.pendingResolutions.get(dedupKey) === pending)
       this.pendingResolutions.delete(dedupKey);
+    // Subscribers saw the occurrence end: a later signal raises a new one
+    // instead of silently reopening it (the cooldown entry of a resolution
+    // published before its cooldown ended, e.g. by a deactivation flush).
+    if (this.closed.get(dedupKey)?.alert.alertId === pending.event.alertId)
+      this.closed.delete(dedupKey);
+    await this.markAnnounced(pending.event);
     return true;
+  }
+
+  /** Tells the persistence hook that a resolution went out (failures are logged). */
+  private async markAnnounced(event: AlertResolvedV1): Promise<void> {
+    const persistence = this.options.persistence;
+    if (persistence?.onResolutionPublished === undefined) return;
+    try {
+      await persistence.onResolutionPublished({
+        dedupKey: event.dedupKey,
+        alertId: event.alertId,
+        eventId: event.id,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Marking the resolution ${event.id} of ${event.dedupKey} announced failed (it may be announced again): ${errorMessage(error)}`,
+      );
+    }
   }
 
   /**

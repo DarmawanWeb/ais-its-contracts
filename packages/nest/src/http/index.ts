@@ -35,15 +35,20 @@ export {
   type OpenApiOptions,
   OpenApiSecurityError,
   type OpenApiTag,
+  type OperationRequirementsResolver,
+  platformAdminDescriptionOf,
   PROBLEM_DETAILS_SCHEMA_NAME,
   REFRESH_COOKIE_SECURITY_SCHEME,
   serializeOpenApiDocument,
   setupSwagger,
   writeOpenApiDocument,
 } from './openapi.js';
+export type { RouteRequirements } from '../auth/route-requirements.js';
 export {
+  API_KEY_SCOPES_EXTENSION,
   PLATFORM_ADMIN_DESCRIPTION,
   PLATFORM_ADMIN_ROLES_EXTENSION,
+  PLATFORM_ADMIN_WITHOUT_API_KEYS_DESCRIPTION,
   SECURITY_SCHEMES,
 } from './openapi-security.js';
 export {

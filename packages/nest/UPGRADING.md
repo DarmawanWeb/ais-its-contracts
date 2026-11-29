@@ -1,5 +1,197 @@
 # Upgrading services to `@darmawanweb/ais-its-nest` 0.3
 
+- [0.3.0 -> 0.3.1](#030---031) (kit 0.3.1 with contracts 0.4.1: the kit patch K1–K9)
+- [Upgrading from 0.2 to 0.3.0](#upgrading-from-02-to-030)
+
+## 0.3.0 -> 0.3.1
+
+From kit **0.3.0** with contracts **0.4.0** to kit **0.3.1** with contracts **0.4.1**. Additive and
+backward compatible at the source level (new options and exports, additive union members). There
+is **no rollout order between services**, and 0.3.0 and 0.3.1 instances can share a durable
+consumer during a rolling update. What changed and why: [CHANGELOG.md](CHANGELOG.md#031---2026-11-29)
+(kit) and the repository [CHANGELOG](../../CHANGELOG.md) (contracts 0.4.1).
+
+### Every service
+
+**Update.** In `package.json`: `"@darmawanweb/ais-its-contracts": "^0.4.1"` and
+`"@darmawanweb/ais-its-nest": "^0.3.1"`, then `pnpm install` so that the lockfile moves **both**.
+Kit 0.3.1 needs contracts ≥ 0.4.1 (its `./audit` entry imports `AUDIT_LABEL_MAX_LENGTH`) and
+declares `^0.4.1`; a lockfile that keeps contracts 0.4.0 for the service gets two copies of
+contracts — `pnpm why @darmawanweb/ais-its-contracts` must show 0.4.1 only.
+
+**Change.**
+
+- `ExclusiveConsumerEvent.reason` (`ExclusiveConsumerTransition`) may now also be
+  `'contact_lost'` or `'paused'`: comparisons with `'stopped'` / `'unpinned'` keep working, an
+  exhaustive `switch` needs the two new cases.
+- Dashboards and alerts: `aisits_events_consumed_total{outcome="returned"}` counts messages handed
+  back by an exclusive consumer (not failures), and the new
+  `aisits_events_consumer_deactivations_total{consumer,reason}` counts the ends of active periods
+  — alert on `reason="contact_lost"` and `reason="paused"`.
+- Services with `@RequirePlatformAdmin()` routes regenerate `openapi.json` (the generated sentence
+  now says what the guards answer, `401 INVALID_API_KEY` for API keys on routes that do not accept
+  them).
+- `withTransaction(…, { onRetry })` receives a sanitized `retry.error`: log it as
+  `{ err: retry.error }` without wrapping it again.
+
+**Verify.** `pnpm lint`, `pnpm typecheck`, `pnpm test` (unit and integration), `pnpm build`, the
+`openapi.json` check of the service, and a boot: the startup line of an exclusive consumer names
+the bound (`pin given up after 15000 ms without server contact` at the default TTL). `SIGTERM`
+while NATS does not answer ends within `SHUTDOWN_TIMEOUT_MS` with `NATS drain did not finish
+within … ms` (no `Graceful shutdown exceeded`, exit code 0).
+
+### auth
+
+- **Change — OpenAPI:** regenerate `openapi.json`; the `@RequirePlatformAdmin()` routes of
+  `src/modules/keys/keys.controller.ts` that do not accept API keys get
+  `PLATFORM_ADMIN_WITHOUT_API_KEYS_DESCRIPTION`.
+- **Change — audit labels (consumer):** in `AuditLogConsumer.onAuditRecorded`, take each name from
+  `data.labels` when the member is present — `targetLabel` from any source for target types auth
+  does not own (`OWN_TARGET_TYPES`), `actorName`, `actorEmail` and `orgName` (and `targetLabel` of
+  its own target types) only when `event.source` is auth itself, as today — and resolve the
+  missing ones with `AuditLogsRepository.labelsFor`; keep reading `meta.auditLabels`
+  (`capturedLabelsOf`) for records written by auth 0.2.0 that are still in the outbox or the
+  stream, and strip it from the stored `meta` as now.
+- **Change — audit labels (producer):** in `src/db/transactions.ts` and
+  `AuthenticationService`, pass the captured names as `entry.labels` to `AuditService.enqueue` /
+  `record` instead of `withCapturedLabels(meta, …)`; drop `withCapturedLabels` once no auth 0.2.0
+  replica writes records.
+- **Change — methodology tags:** add one `@method` line to the TSDoc of each of the 12 `security`
+  methods:
+  `src/domain/password-hashing.ts` `ARGON2_PARAMETERS` (`@method security.password_hashing`),
+  `src/domain/password-policy.ts` `checkPasswordPolicy` (`security.password_policy`),
+  `src/modules/throttling/auth-throttle.service.ts` `THROTTLE_LIMITS` (`security.login_throttle`),
+  `src/domain/refresh-rotation.ts` `decideRefresh` (`security.refresh_rotation`),
+  `src/domain/secret-box.ts` `sealSecret` (`security.secret_encryption`),
+  `src/domain/signing-key-rules.ts` `retirementGraceSeconds` (`security.signing_key_lifecycle`),
+  `src/domain/totp.ts` `verifyTotp` (`security.totp`), `src/domain/access-rules.ts`
+  `grantableScopes` (`security.api_key_scope_grant`),
+  `src/modules/organizations/members.service.ts` `MembersService.invite`
+  (`security.invitation_consent`), `src/common/principals.ts` `clientInfo` (`security.client_ip`),
+  `src/domain/api-key-lifecycle.ts` `rotationGraceEnd` (`security.api_key_rotation`) and
+  `src/modules/audit-logs/audit-log-csv.ts` `csvCell` (`security.csv_injection`). The README
+  _Methodology & references_ table links `docs/METHODOLOGY.md#security.*`.
+- **Verify:** `GET /api/v2/auth/methodology` lists the 13 `security` methods; `pnpm
+references:verify` in the contracts repository reports no problem (it reports exactly these 12
+  `missing_tag` until they land); an audit record of fleet with `labels.targetLabel` shows that
+  label in `GET /audit-logs` and the CSV export; a record from auth 0.2.0 (`meta.auditLabels`)
+  still shows its names.
+
+### fleet
+
+- **Change — OpenAPI and README:** regenerate `openapi.json` and drop the counter-sentence of
+  `POST /vessels/:id/republish` in `src/modules/vessels/vessels.controller.ts` ("…the note below
+  applies to API keys only on routes that accept them"); in the README errors table (401 row) drop
+  "(the kit's generic sentence in its OpenAPI description, "API keys get 403", holds only on
+  routes that accept them)".
+- **Change — known limitation:** remove "Stop while NATS does not answer" from the README (the
+  drain is bounded by `connectionDrainTimeoutMs`, default 5 s, and the shutdown budget).
+- **Change — transaction retries:** replace the logging inside the `retryDelayMs` function of
+  `src/db/database.ts` by `onRetry: ({ retry, retries, sqlState, error }) => { logger.warn({ err:
+error, retry, retries, sqlState }, 'Transaction re-run'); }` (and a counter by `sqlState` if
+  wanted); keep `retryDelayMs` for the pause only.
+- **Change — audit labels:** pass `labels: { targetLabel }` with the name known in the
+  transaction: the vessel name in `VesselsService.record` and `VesselPhotosService` (vessel), the
+  engine, fuel, port, vessel type and fuel formula names in their services.
+- **Verify:** `POST /vessels/:id/republish` with an `X-API-Key` answers `401 INVALID_API_KEY` and
+  its OpenAPI description says so; a deadlocked transaction logs one re-run with `sqlState
+40P01` and no bound values; `SIGTERM` with a paused NATS exits 0.
+
+### emission
+
+- **Change — OpenAPI:** regenerate `openapi.json` (`@RequirePlatformAdmin()` routes of
+  `src/modules/cii/cii.controller.ts`).
+- **Change — audit labels:** `labels: { targetLabel }` with the vessel name (`cii.controller.ts`,
+  `recompute.service.ts`), the reduction factor label (`reduction-factors.service.ts`) and the
+  scenario name (`seemp.service.ts`).
+- **Verify:** the regenerated sentences; audit records show the labels in auth.
+
+### geo
+
+- **Change — OpenAPI:** regenerate `openapi.json` (`@RequirePlatformAdmin()` route of
+  `src/modules/zones/zones.controller.ts`).
+- **Change — audit labels:** `labels: { targetLabel: zone.name }` in `ZonesService` (and the
+  repository's enqueue in `zones.repository.ts`).
+- **Verify:** as for every service.
+
+### telemetry
+
+- **Change — audit labels:** `labels: { targetLabel }` with the device name
+  (`src/modules/devices/devices.service.ts`) and the vessel name where known
+  (`src/modules/readings/readings.service.ts`).
+- **Verify:** as for every service.
+
+### notification
+
+- **Change — audit labels:** `labels: { targetLabel }` with the alert rule name
+  (`alert-rules.service.ts`), the channel name (`notifications.service.ts`) and the alert title
+  (`alerts.service.ts`).
+- **Verify:** an `alert.resolved.v1` received twice with the same event id (a detector instance
+  that lost its role may announce a resolution the new active one announced too, K6) resolves the
+  inbox alert once and touches no later occurrence; nothing else changes.
+
+### ais-pipeline
+
+- **Change:** none required beyond the dependencies. The exclusive raw-report consumer
+  (`src/apps/processor/pipeline/raw-report.consumer.ts`) now gives its pin up after
+  `pinContactTimeoutMs(pinnedTtlMs)` without server contact or after a pause; check any code that
+  switches on the transition reason, and add the new deactivation metric to the README
+  _Operations_ / rolling-update notes.
+- **Verify:** the HA integration test (two processors, failover) still passes; a processor cut off
+  from NATS logs `No contact with the NATS server … deactivating` and its successor takes over
+  after the TTL without duplicates.
+
+### safety
+
+- **Change — resolutions a crash would lose (optional, recommended):** adopt the `AlertPersistence`
+  hooks (K6):
+  - migration: `ALTER TABLE events ADD COLUMN IF NOT EXISTS resolution_event_id uuid, ADD COLUMN
+IF NOT EXISTS resolution_announced_at timestamptz;` and a partial index `ON events
+(resolved_at) WHERE resolution_event_id IS NOT NULL AND resolution_announced_at IS NULL`
+    (recent rows only: the chunks are not compressed yet);
+  - `onResolved(resolution)`: also store `resolution_event_id = resolution.eventId ?? NULL`;
+  - the reopen path (`onUpdated` with `reopened: true`) also sets `resolution_event_id = NULL`;
+  - `onResolutionPublished({ alertId, eventId })`: `UPDATE events SET resolution_announced_at =
+now() WHERE alert_id = $1 AND resolution_event_id = $2`;
+  - `loadUnannounced()`: the rows `WHERE resolved_at IS NOT NULL AND resolution_event_id IS NOT
+NULL AND resolution_announced_at IS NULL AND resolved_at > now() - interval '1 day'`, mapped
+    like `loadOpen` (with `publishedAt` = the last published raise) plus `resolvedAt`, `reason`,
+    `data` and `eventId`;
+  - README: remove the known limitation that a crash within the cooldown loses that
+    announcement, and say that such a resolution is announced **at once** by the next active
+    instance (same event id) and that a re-raise afterwards opens a new occurrence.
+- **Change — README:** under _Operations_, note the new reasons (`contact_lost`, `paused`) and
+  metric, and that positions buffered across a pause the instance survives come back after newer
+  ones and are dropped as stale by the SDK.
+- **Verify — new deactivation behaviour:** in the HA test, an active instance behind a held link
+  (or `SIGSTOP`) stops ticking before the standby becomes active, publishes no duplicate alert and
+  handles none of its buffered positions after `SIGCONT`; after a crash within the cooldown, the
+  standby announces the resolution once on activation with the stored event id.
+
+### surveillance
+
+- **Change — README _Platform issues_:** replace (1) and (2) by the kit behaviour — an instance
+  cut off from NATS gives its pin up within `pinContactTimeoutMs(pinnedTtlMs)`; messages buffered
+  across a pause are returned (or left to the server's redelivery when their ack deadline passed)
+  and the activation reload runs before any dispatch — and keep the `AlertKeyLock` alignment (it
+  still covers a handler that was running when the process stopped).
+- **Change — K6 hooks:** as for safety (migration, `onResolved`, reopen, `onResolutionPublished`,
+  `loadUnannounced`), then remove the README known limitation "A crash between a resolution and
+  the end of its cooldown loses that `alert.resolved.v1`".
+- **Change — audit labels:** `labels: { targetLabel }` with the event's label (type and vessel) in
+  `src/modules/events/events.service.ts`.
+- **Verify — new deactivation behaviour:** the `SIGSTOP` test in `test/ha.int.test.ts` asserts
+  that the resumed instance handles none of its buffered positions, ticks nothing before the pin
+  is confirmed and publishes no duplicate `alert.resolved.v1`; the metric
+  `aisits_events_consumer_deactivations_total{reason="paused"}` is 1 on the paused instance.
+
+### Template and new services
+
+`templates/nest-service` pins contracts `^0.4.1` and kit `^0.3.1`; services generated with
+`scripts/new-service.mjs` from now on start on this release.
+
+## Upgrading from 0.2 to 0.3.0
+
 From kit **0.2.x** with contracts **0.3.x** to kit **0.3.0** with contracts **0.4.0**. Every
 change is backward compatible at the source level: a service compiles and runs after the version
 bump, apart from the TypeScript narrowing described in step 2. The work is mostly **deleting the

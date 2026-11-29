@@ -5,7 +5,8 @@ import {
   type AlertResolvedV1,
   AlertResolvedV1Schema,
 } from '@darmawanweb/ais-its-contracts/events';
-import { describe, expect, it } from 'vitest';
+import { Logger } from '@nestjs/common';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   AlertEmitter,
@@ -15,6 +16,7 @@ import {
   AlertSignalError,
   type AlertUpdate,
   type OpenAlert,
+  type PublishedResolution,
 } from './alert-emitter.js';
 
 const ZONE = '018f2b5e-0000-7000-8000-00000000000a';
@@ -767,5 +769,318 @@ describe('AlertEmitter event times (occurredAt)', () => {
       `${KEY}@00:02:06`,
       `${KEY}@00:03:11`,
     ]);
+  });
+});
+
+describe('AlertEmitter unannounced resolutions (crash within the cooldown, K6)', () => {
+  /** An events table as a detector service keeps it: resolution event id and announcement mark. */
+  function eventsTable() {
+    const rows = new Map<
+      string,
+      {
+        alert: OpenAlert;
+        resolvedAt?: Date;
+        reason?: string;
+        data?: Readonly<Record<string, unknown>>;
+        eventId?: string | undefined;
+        announced: boolean;
+      }
+    >();
+    const marked: PublishedResolution[] = [];
+    const persistence: AlertPersistence = {
+      onRaised: (alert) => {
+        rows.set(alert.id, {
+          alert: {
+            ...restoredAlert(),
+            alertId: alert.id,
+            dedupKey: alert.dedupKey,
+            domain: alert.domain,
+            methodId: alert.methodId,
+            openedAt: new Date(alert.occurredAt),
+            publishedAt: new Date(alert.occurredAt),
+          },
+          announced: false,
+        });
+        return Promise.resolve();
+      },
+      onResolved: (resolution) => {
+        const row = rows.get(resolution.alert.alertId);
+        if (row !== undefined)
+          Object.assign(row, {
+            alert: resolution.alert,
+            resolvedAt: resolution.resolvedAt,
+            reason: resolution.reason,
+            data: resolution.data,
+            eventId: resolution.eventId,
+          });
+        return Promise.resolve();
+      },
+      onUpdated: (update) => {
+        // A suppressed reopen makes the row open again.
+        const row = rows.get(update.alert.alertId);
+        if (row !== undefined && update.reopened) {
+          delete row.resolvedAt;
+          row.eventId = undefined;
+        }
+        return Promise.resolve();
+      },
+      onResolutionPublished: (resolution) => {
+        marked.push(resolution);
+        for (const row of rows.values())
+          if (row.eventId === resolution.eventId) row.announced = true;
+        return Promise.resolve();
+      },
+      loadUnannounced: () =>
+        Promise.resolve(
+          [...rows.values()].flatMap((row) =>
+            row.resolvedAt !== undefined &&
+            row.eventId !== undefined &&
+            !row.announced
+              ? [
+                  {
+                    alert: row.alert,
+                    resolvedAt: row.resolvedAt,
+                    reason: row.reason,
+                    data: row.data,
+                    eventId: row.eventId,
+                  },
+                ]
+              : [],
+          ),
+        ),
+    };
+    return { rows, marked, persistence };
+  }
+
+  it('announces a resolution lost by a crash at once, with its event id, and marks it', async () => {
+    const table = eventsTable();
+    const before = setupEvents({ persistence: table.persistence });
+    await before.emitter.raise('safety', ews('warning'));
+    before.advance(MINUTE);
+    await before.emitter.resolve(KEY, { reason: 'left the zone' });
+    expect(before.emitter.pendingResolutionCount).toBe(1);
+    // The process crashes: the pending event is gone with it.
+    const pending = await table.persistence.loadUnannounced?.();
+    expect(pending).toHaveLength(1);
+    const eventId = pending?.[0]?.eventId;
+
+    const after = setupEvents({ persistence: table.persistence });
+    after.advance(2 * MINUTE); // 3 minutes after the raise, within the cooldown
+    expect(
+      await after.emitter.restoreUnannounced(
+        (await table.persistence.loadUnannounced?.()) ?? [],
+      ),
+    ).toBe(1);
+    // The cooldown cannot be kept across instances: it goes out now.
+    expect(after.resolved).toMatchObject([
+      { id: eventId, dedupKey: KEY, reason: 'left the zone' },
+    ]);
+    expect(after.emitter.pendingResolutionCount).toBe(0);
+    expect(table.marked).toEqual([
+      { dedupKey: KEY, alertId: pending?.[0]?.alert.alertId, eventId },
+    ]);
+    expect(await table.persistence.loadUnannounced?.()).toEqual([]);
+    // Its cooldown is not restored: the key signals again, a new occurrence.
+    expect(await after.emitter.raise('safety', ews('warning'))).toBe('raised');
+    expect(after.raised.at(-1)?.id).not.toBe(pending?.[0]?.alert.alertId);
+  });
+
+  it('keeps a restored resolution whose publication fails pending, with its event id', async () => {
+    const table = eventsTable();
+    const before = setupEvents({ persistence: table.persistence });
+    await before.emitter.raise('safety', ews('warning'));
+    before.advance(MINUTE);
+    await before.emitter.resolve(KEY);
+    const lost = (await table.persistence.loadUnannounced?.()) ?? [];
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const after = setupEvents({ persistence: table.persistence });
+    after.failResolutions(true);
+    expect(await after.emitter.restoreUnannounced(lost)).toBe(1);
+    expect(after.emitter.pendingResolutionCount).toBe(1);
+    expect(String(warn.mock.calls.at(-1)?.[0])).toMatch(
+      /failed \(retried with the same event id\): NATS down/,
+    );
+    warn.mockRestore();
+    after.failResolutions(false);
+    // Due at once: the next maintenance publishes it.
+    expect(await after.emitter.retryPending()).toMatchObject({
+      resolutionsPublished: 1,
+    });
+    expect(after.resolved.map((event) => event.id)).toEqual([lost[0]?.eventId]);
+    expect(await table.persistence.loadUnannounced?.()).toEqual([]);
+  });
+
+  it('marks resolutions published without a crash; a restored one is not reopened by a re-raise within the cooldown', async () => {
+    const table = eventsTable();
+    const { emitter, advance } = setupEvents({
+      persistence: table.persistence,
+    });
+    await emitter.raise('safety', ews('warning'));
+    advance(10 * MINUTE);
+    await emitter.resolve(KEY);
+    expect(table.marked).toHaveLength(1);
+    expect(await table.persistence.loadUnannounced?.()).toEqual([]);
+
+    // Raised again, resolved within the cooldown, then a crash.
+    advance(MINUTE);
+    await emitter.raise('safety', ews('warning'));
+    advance(MINUTE);
+    await emitter.resolve(KEY);
+    const lost = (await table.persistence.loadUnannounced?.()) ?? [];
+    expect(lost).toHaveLength(1);
+    const after = setupEvents({ persistence: table.persistence });
+    after.advance(12 * MINUTE);
+    await after.emitter.restoreUnannounced(lost);
+    expect(after.resolved.map((event) => event.id)).toEqual([lost[0]?.eventId]);
+    // Subscribers saw it end: the key raises a new occurrence.
+    expect(await after.emitter.raise('safety', ews('warning'))).toBe('raised');
+    expect(after.emitter.pendingResolutionCount).toBe(0);
+    expect(await table.persistence.loadUnannounced?.()).toEqual([]);
+  });
+
+  it('never lets a live previous instance close an occurrence the new active one holds open (two instances, one events table)', async () => {
+    for (const variant of ['contact_lost', 'paused'] as const) {
+      const table = eventsTable();
+      let now = T0;
+      const stream: {
+        by: string;
+        kind: string;
+        alertId: string;
+        id: string;
+      }[] = [];
+      const instance = (name: string, reachable: () => boolean) =>
+        new AlertEmitter({
+          clock: () => now,
+          cooldownMs: 10 * MINUTE,
+          persistence: table.persistence,
+          publish: (alert) => {
+            if (!reachable()) return Promise.reject(new Error('NATS down'));
+            stream.push({
+              by: name,
+              kind: 'raised',
+              alertId: alert.id,
+              id: alert.id,
+            });
+            return Promise.resolve();
+          },
+          publishResolution: (event) => {
+            if (!reachable()) return Promise.reject(new Error('NATS down'));
+            stream.push({
+              by: name,
+              kind: 'resolved',
+              alertId: event.alertId,
+              id: event.id,
+            });
+            return Promise.resolve();
+          },
+        });
+      let aReachable = true;
+      const a = instance('A', () => aReachable);
+      const b = instance('B', () => true);
+      const advance = (ms: number) => {
+        now = new Date(now.getTime() + ms);
+      };
+      await a.raise('safety', ews('warning'));
+      advance(MINUTE);
+      await a.resolve(KEY); // within the cooldown: pending on A
+      advance(MINUTE);
+      if (variant === 'contact_lost') {
+        // A gives its role up without reaching NATS: its flush fails.
+        aReachable = false;
+        expect(await a.flush()).toMatchObject({ resolutionsFailed: 1 });
+      }
+      // B is pinned and activates (DetectorEngine.activate order).
+      await b.flush();
+      await b.replaceOpen([]);
+      expect(
+        await b.restoreUnannounced(
+          (await table.persistence.loadUnannounced?.()) ?? [],
+        ),
+      ).toBe(1);
+      // 'paused': A was stopped while B activated; it flushes on resume.
+      if (variant === 'paused') await a.flush();
+      advance(MINUTE);
+      // The condition is back on the active instance, within the cooldown.
+      expect(await b.raise('safety', ews('warning'))).toBe('raised');
+      advance(MINUTE);
+      aReachable = true; // A's link heals; as a standby it keeps maintaining
+      await a.retryPending();
+      advance(6 * MINUTE);
+      await a.retryPending();
+      await b.retryPending();
+
+      const first = stream[0];
+      const open = b.get(KEY);
+      expect(open?.alertId).not.toBe(first?.alertId);
+      // Nothing ever announced the end of the occurrence B holds open …
+      expect(
+        stream.filter(
+          (event) =>
+            event.kind === 'resolved' && event.alertId === open?.alertId,
+        ),
+      ).toEqual([]);
+      // … and the first one ended once, whoever announced it.
+      const ends = stream.filter((event) => event.kind === 'resolved');
+      expect(new Set(ends.map((event) => event.id)).size).toBe(1);
+      expect(ends.every((event) => event.alertId === first?.alertId)).toBe(
+        true,
+      );
+      // Its end was announced before the new occurrence was raised.
+      expect(
+        stream.findIndex((event) => event.kind === 'resolved'),
+      ).toBeLessThan(
+        stream.findIndex((event) => event.alertId === open?.alertId),
+      );
+    }
+  });
+
+  it('raises a new occurrence after a resolution was published before its cooldown ended', async () => {
+    const { emitter, advance, resolved } = setupEvents();
+    await emitter.raise('safety', ews('warning'));
+    advance(MINUTE);
+    await emitter.resolve(KEY);
+    // A deactivation publishes the pending resolution early.
+    expect(await emitter.flush()).toMatchObject({ resolutionsPublished: 1 });
+    expect(resolved).toHaveLength(1);
+    advance(MINUTE);
+    expect(await emitter.raise('safety', ews('warning'))).toBe('raised');
+  });
+
+  it('skips resolutions outside the filter, of occurrences open again, or without publishResolution', async () => {
+    const table = eventsTable();
+    const before = setupEvents({ persistence: table.persistence });
+    await before.emitter.raise('safety', ews('warning'));
+    await before.emitter.resolve(KEY);
+    const lost = (await table.persistence.loadUnannounced?.()) ?? [];
+    const after = setupEvents();
+    expect(
+      await after.emitter.restoreUnannounced(lost, { filter: () => false }),
+    ).toBe(0);
+    after.emitter.restore([lost[0]?.alert ?? restoredAlert()]);
+    expect(await after.emitter.restoreUnannounced(lost)).toBe(0);
+    const silent = new AlertEmitter({ publish: () => Promise.resolve() });
+    expect(await silent.restoreUnannounced(lost)).toBe(0);
+  });
+
+  it('logs and ignores a failing announcement mark', async () => {
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const { emitter, resolved, advance } = setupEvents({
+      persistence: {
+        onResolutionPublished: () => Promise.reject(new Error('db down')),
+      },
+    });
+    await emitter.raise('safety', ews('warning'));
+    advance(10 * MINUTE);
+    await emitter.resolve(KEY);
+    expect(resolved).toHaveLength(1);
+    expect(emitter.pendingResolutionCount).toBe(0);
+    expect(String(warn.mock.calls.at(-1)?.[0])).toMatch(
+      /announced failed \(it may be announced again\): db down/,
+    );
+    warn.mockRestore();
   });
 });

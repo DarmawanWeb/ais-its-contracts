@@ -7,6 +7,67 @@ All notable changes to this repository are documented in this file. The format f
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-29
+
+`@darmawanweb/ais-its-contracts` 0.4.1 and `@darmawanweb/ais-its-nest` 0.3.1: the follow-ups the
+services reported during their 0.2.0 upgrades (K1–K9) and the fixes of their review. The kit's
+changes (exclusive consumers that give their pin up when cut off from NATS or after a pause,
+returned messages never delivered twice, bounded stop and NATS drain, guard-accurate
+platform-admin OpenAPI sentence, sanitized transaction `onRetry`, audit labels, resolutions a crash
+would lose) are listed in [`packages/nest/CHANGELOG.md`](packages/nest/CHANGELOG.md) and the
+service steps in [`packages/nest/UPGRADING.md`](packages/nest/UPGRADING.md#030---031).
+Everything is additive and ships as patch releases, so the `^0.4.0` / `^0.3.0` ranges of the
+services accept them. **The kit 0.3.1 needs contracts ≥ 0.4.1** (its `./audit` entry imports
+`AUDIT_LABEL_MAX_LENGTH`) and declares `^0.4.1`: update both packages together. No rollout order
+between services is required.
+
+### Added
+
+#### `@darmawanweb/ais-its-contracts`
+
+- **`audit.recorded.v1` `labels`** (optional, K5): `AuditLabelsSchema` / `AuditLabels`
+  (`actorName`, `actorEmail`, `orgName`, `targetLabel`, each optional and `string | null`, at most
+  `AUDIT_LABEL_MAX_LENGTH` = 200 characters): the names the producer knew when it wrote the record.
+  A compatible change of the event type: consumers on 0.4.0 strip the member, producers on 0.4.0
+  never send it (JSON Schema and AsyncAPI regenerated).
+- **Methodology catalog: the `security` domain gets its methods (K9).** 13 methods —
+  `security.password_hashing`, `security.password_policy`, `security.login_throttle`,
+  `security.refresh_rotation`, `security.secret_encryption`, `security.signing_key_lifecycle`,
+  `security.totp`, `security.api_key_scope_grant`, `security.invitation_consent`,
+  `security.client_ip`, `security.api_key_rotation`, `security.csv_injection` (owner `auth`) and
+  `security.api_key_hashing` (owner `contracts`, `hashApiKey` now carries its `@method` tag) — and
+  15 references (RFC 9106, RFC 9700, RFC 6238, RFC 4226, RFC 7519, RFC 8725, RFC 8037, RFC 7638,
+  RFC 7517, RFC 5869, NIST SP 800-63B-4, NIST SP 800-38D, the OWASP Password Storage and
+  Authentication cheat sheets, OWASP CSV Injection), appended so citation numbers stay stable.
+  Each was checked on 2026-11-27 through search extracts (the publisher hosts rfc-editor.org,
+  datatracker.ietf.org and csrc.nist.gov could not be opened from the research session): identity
+  (title, authors or publisher, year, URL) for all of them, the cited content where an extract
+  showed it. Five are `partially_verified` because part of the cited content was seen only in
+  secondary quotations or drafts, not in the source text: RFC 9700 §4.14.2, RFC 6238 §5.2, RFC 4226
+  R6, RFC 8725 §3.1 and the OWASP Authentication cheat sheet section; the values resting on them
+  (`security.totp` window `w` = 1 and secret length 160 bit) stay `needsCitation`, as do the
+  design defaults. `security.password_policy` records its deviation from NIST SP 800-63B-4. The
+  catalog has 122 methods (117 implemented, 5 not implemented; 97 need a citation) and 164
+  references (100 verified, 5 partially verified, 41 corrected, 18 unverified).
+  `partially_verified` ("Terverifikasi sebagian") is now defined in `docs/references/README.md`
+  and `docs/METHODOLOGY.md` §1.3.
+
+### Changed
+
+- Methodology catalog: `ietf-rfc-4180` and `nist-fips-180-4` re-checked (now `verified`);
+  the notes of `fuel.first_formula` name the 0.2.0 code locations (fleet validates with
+  `validateFuelFormula` in `src/modules/common/validation.ts#IsFuelFormula`, emission parses and
+  evaluates in `src/domain/fuel/first-formula.ts`) instead of the removed
+  `src/domain/fuel-formula.ts#parseFuelFormula` and `src/domain/expression/evaluator.ts` (K8).
+- Contracts README _Versioning_: while the package is `0.x`, compatible (additive) changes ship as
+  patch releases so that `^0.x.y` ranges accept them; a new `0.x` minor is breaking.
+
+### Known issues
+
+- `pnpm references:verify` over the services reports 12 `missing_tag` problems until auth adds the
+  `@method` tags of its 12 `security` methods (listed in
+  [`packages/nest/UPGRADING.md`](packages/nest/UPGRADING.md#030---031), auth).
+
 ## [0.4.0] - 2026-11-22
 
 `@darmawanweb/ais-its-contracts` 0.4.0 and `@darmawanweb/ais-its-nest` 0.3.0: the hardening reported

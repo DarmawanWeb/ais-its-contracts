@@ -11,6 +11,7 @@ import {
   REFRESH_TOKEN_COOKIE_PATH,
 } from '@darmawanweb/ais-its-contracts/auth';
 import type { INestApplication } from '@nestjs/common';
+import { ModulesContainer, Reflector } from '@nestjs/core';
 import {
   DocumentBuilder,
   type OpenAPIObject,
@@ -19,10 +20,16 @@ import {
 } from '@nestjs/swagger';
 import * as z from 'zod';
 
+import {
+  type RouteRequirements,
+  routeRequirementsOf,
+} from '../auth/route-requirements.js';
 import { DOCS_PATH, OPENAPI_JSON_PATH } from './global-prefix.js';
 import {
+  API_KEY_SCOPES_EXTENSION,
   PLATFORM_ADMIN_DESCRIPTION,
   PLATFORM_ADMIN_ROLES_EXTENSION,
+  PLATFORM_ADMIN_WITHOUT_API_KEYS_DESCRIPTION,
   SECURITY_SCHEMES,
 } from './openapi-security.js';
 
@@ -144,30 +151,117 @@ export function addProblemResponses(document: OpenAPIObject): OpenAPIObject {
 }
 
 /**
- * Adds {@link PLATFORM_ADMIN_DESCRIPTION} to the description of every
- * operation that requires a platform administrator (`@RequirePlatformAdmin`,
- * `x-required-roles: ["super_admin"]`), keeping its own description first.
+ * What the `AuthGuard` requires on an operation, resolved from its route
+ * handler (see {@link addPlatformAdminDescriptions}); `undefined` when the
+ * handler is not known.
+ */
+export type OperationRequirementsResolver = (
+  operation: object,
+) => RouteRequirements | undefined;
+
+/**
+ * The platform administrator sentence that matches what the `AuthGuard`
+ * does on an operation: {@link PLATFORM_ADMIN_DESCRIPTION} when it accepts
+ * API keys, else {@link PLATFORM_ADMIN_WITHOUT_API_KEYS_DESCRIPTION} (`401
+ * INVALID_API_KEY` for a key). Whether it accepts keys comes from the
+ * guard's own reading of the route (`requirements`, with its precedence)
+ * when given, else from the operation's `x-api-key-scopes`.
+ */
+export function platformAdminDescriptionOf(
+  operation: object,
+  requirements?: Pick<RouteRequirements, 'scopes'>,
+): string {
+  const scopes: unknown =
+    requirements === undefined
+      ? Reflect.get(operation, API_KEY_SCOPES_EXTENSION)
+      : requirements.scopes;
+  return Array.isArray(scopes) && scopes.length > 0
+    ? PLATFORM_ADMIN_DESCRIPTION
+    : PLATFORM_ADMIN_WITHOUT_API_KEYS_DESCRIPTION;
+}
+
+/**
+ * Adds the platform administrator sentence ({@link platformAdminDescriptionOf})
+ * to the description of every operation that requires a platform
+ * administrator (`@RequirePlatformAdmin`, `x-required-roles:
+ * ["super_admin"]`), keeping its own description first. An operation whose
+ * own description already names `PLATFORM_ADMIN_REQUIRED` keeps it as it
+ * is (a service's own wording).
+ *
+ * With `resolve` (as `buildOpenApiDocument` passes it), the guard's reading
+ * of each route decides: `@nestjs/swagger` copies controller-level
+ * extensions onto every route, while the guard lets handler-level
+ * declarations win — a handler's own `@RequirePermissions` does not accept
+ * a controller-level `@AllowApiKey`'s keys, and a handler-level `@Public()`
+ * (or `@Internal()`) route under a controller-level
+ * `@RequirePlatformAdmin()` gets no sentence and loses `x-required-roles`.
  */
 export function addPlatformAdminDescriptions(
   document: OpenAPIObject,
+  resolve?: OperationRequirementsResolver,
 ): OpenAPIObject {
   for (const pathItem of Object.values(document.paths)) {
     for (const method of HTTP_METHODS) {
       const operation = pathItem[method];
       if (operation === undefined) continue;
-      const roles: unknown = (operation as unknown as Record<string, unknown>)[
-        PLATFORM_ADMIN_ROLES_EXTENSION
-      ];
+      const extensions = operation as unknown as Record<string, unknown>;
+      const roles: unknown = extensions[PLATFORM_ADMIN_ROLES_EXTENSION];
       if (!Array.isArray(roles) || !roles.includes('super_admin')) continue;
+      const requirements = resolve?.(operation);
+      if (
+        requirements !== undefined &&
+        (requirements.public ||
+          requirements.internal ||
+          !requirements.platformAdmin)
+      ) {
+        // The guard does not check the role here.
+        Reflect.deleteProperty(extensions, PLATFORM_ADMIN_ROLES_EXTENSION);
+        continue;
+      }
       const own = operation.description ?? '';
-      if (own.includes(PLATFORM_ADMIN_DESCRIPTION)) continue;
-      operation.description =
-        own === ''
-          ? PLATFORM_ADMIN_DESCRIPTION
-          : `${own}\n\n${PLATFORM_ADMIN_DESCRIPTION}`;
+      if (own.includes('PLATFORM_ADMIN_REQUIRED')) continue;
+      const sentence = platformAdminDescriptionOf(operation, requirements);
+      operation.description = own === '' ? sentence : `${own}\n\n${sentence}`;
     }
   }
   return document;
+}
+
+/** The default `operationId` of `@nestjs/swagger` (`Controller_method[_version]`). */
+function defaultOperationId(
+  controllerKey: string,
+  methodKey: string,
+  version?: string,
+): string {
+  return version === undefined || version === ''
+    ? `${controllerKey}_${methodKey}`
+    : `${controllerKey}_${methodKey}_${version}`;
+}
+
+/**
+ * The controller classes of an application by name (`ModulesContainer`);
+ * empty when the container is not available.
+ */
+// eslint-disable-next-line @typescript-eslint/no-unsafe-function-type -- controller classes
+function controllersByName(app: INestApplication): Map<string, Function[]> {
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type -- controller classes
+  const byName = new Map<string, Function[]>();
+  let container: ModulesContainer;
+  try {
+    container = app.get(ModulesContainer, { strict: false });
+  } catch {
+    return byName;
+  }
+  for (const module of container.values()) {
+    for (const wrapper of module.controllers.values()) {
+      const controller: unknown = wrapper.metatype;
+      if (typeof controller !== 'function') continue;
+      const list = byName.get(controller.name) ?? [];
+      if (!list.includes(controller)) list.push(controller);
+      byName.set(controller.name, list);
+    }
+  }
+  return byName;
 }
 
 /** Names of the security schemes referenced by the document and its operations, with where. */
@@ -285,8 +379,39 @@ export function buildOpenApiDocument(
     if (typeof tag === 'string') builder.addTag(tag);
     else builder.addTag(tag.name, tag.description);
   }
+  // Operation ids are the default ones; recording them maps each operation
+  // to its route handler, whose guard metadata decides the admin note.
+  const routes = new Map<string, { controller: string; method: string }>();
+  const raw = SwaggerModule.createDocument(app, builder.build(), {
+    operationIdFactory: (controllerKey, methodKey, version) => {
+      const id = defaultOperationId(controllerKey, methodKey, version);
+      routes.set(id, { controller: controllerKey, method: methodKey });
+      return id;
+    },
+  });
+  const controllers = controllersByName(app);
+  const reflector = new Reflector();
+  const resolve: OperationRequirementsResolver = (operation) => {
+    const operationId: unknown = Reflect.get(operation, 'operationId');
+    const route =
+      typeof operationId === 'string' ? routes.get(operationId) : undefined;
+    const candidates =
+      route === undefined ? undefined : controllers.get(route.controller);
+    // Unknown, or two controller classes of the same name: the extensions decide.
+    if (route === undefined || candidates?.length !== 1) return undefined;
+    const [controller] = candidates;
+    const prototype: unknown = controller?.prototype;
+    const handler: unknown =
+      typeof prototype === 'object' && prototype !== null
+        ? Reflect.get(prototype, route.method)
+        : undefined;
+    if (controller === undefined || typeof handler !== 'function')
+      return undefined;
+    return routeRequirementsOf(reflector, handler, controller);
+  };
   const document = addPlatformAdminDescriptions(
-    addProblemResponses(SwaggerModule.createDocument(app, builder.build())),
+    addProblemResponses(raw),
+    resolve,
   );
   assertSecuritySchemesDeclared(document);
   return document;
