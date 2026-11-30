@@ -139,7 +139,7 @@
     "@types/pg": "^8.23.1",
     "flatbush": "^4.7.0",
     "import-in-the-middle": "^3.6.0",
-    "ioredis": "^5.11.1",
+    "ioredis": "^6.1.0",
     "jose": "^6.2.18",
     "lru-cache": "^11.5.3",
     "nestjs-pino": "^5.3.2",
